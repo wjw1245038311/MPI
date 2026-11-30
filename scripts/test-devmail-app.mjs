@@ -297,6 +297,21 @@ function writeMail(share, device, name, fields) {
   assert.ok(dead.reason, "失败时必须给出原因");
   ok("共享不可达：返回 { ok:false, reason }，不抛异常");
 
+  // 相对共享根直接报错，不许在当前工作目录下默默建出 inbox/（workstation 2026-11-30 的现场）
+  assert.throws(() => core.listInbox({ shareRoot: ".", deviceName: "workstation" }), /绝对路径|UNC/);
+  assert.throws(
+    () => core.sendMessage({ shareRoot: "inbox/mail", deviceName: "workstation" }, { to: "minibox", subject: "x", body: "y" }),
+    /--share-root/,
+    "报错里要给可直接执行的下一步",
+  );
+  // 空串是「用内置默认」的合法语义，不该报错；真正要拦的是相对路径
+  assert.doesNotThrow(() => core.archiveMessages({ shareRoot: "", deviceName: "workstation" }, []), "空串应落回内置默认");
+  assert.throws(() => core.archiveMessages({ shareRoot: "share/inbox", deviceName: "workstation" }, ["x.md"]), /必须写成绝对路径/);
+  for (const good of ["C:\\share", "//host/share", process.cwd(), "C:"]) {
+    assert.doesNotThrow(() => core.mailDirs({ shareRoot: good, deviceName: "workstation" }), `应放行：${good}`);
+  }
+  ok("共享根：相对路径报错并给下一步；绝对路径 / UNC / 盘符根都放行");
+
   rmSync(share, { recursive: true, force: true });
 }
 
