@@ -506,17 +506,26 @@ function writeMail(share, device, name, fields) {
     );
     const send = tools.find((t) => t.name === "mail_send");
 
-    // C：标题超 24 字符→ 必须告警，不能静默截断
+    // C：清洗后仍超 24 字符 → 必须告警，不能静默截断
     const longSubject = "这是一个明显超过二十四个字符上限的长标题，应当被截断并告警";
     const r1 = await send.execute("t", { to: "workstation", subject: longSubject, body: "正文" });
     assert.match(r1.content[0].text, /已投递 1 封/);
-    assert.match(r1.content[0].text, /⚠.*标题超过 24 字符/, "标题被截时必须告警（审计 C）");
-    ok("发信：标题超 24 字符时告警，不静默截断");
+    assert.match(r1.content[0].text, /⚠.*超过 24 个字符/, "标题被截时必须告警（审计 C）");
+    ok("发信：清洗后超 24 字符时告警，不静默截断");
 
     // 短标题不该误告警
     const r2 = await send.execute("t", { to: "workstation", subject: "短标题", body: "正文" });
     assert.doesNotMatch(r2.content[0].text, /⚠/, "短标题不应出现截断告警");
-    ok("发信：未超限的标题不误告警");
+
+    // 反向回归：含空格与冒号、但清洗后没超限的正常标题。minibox 2026-11-26 16:56
+    // 就是被这里误报的（旧判据带了 slug !== subject，等于“带空格就告警”）。
+    const r2b = await send.execute("t", { to: "workstation", subject: "Re: v0.17.0 实测与两处更正", body: "正文" });
+    assert.doesNotMatch(r2b.content[0].text, /⚠/, `清洗后仅 16 字的标题不应告警：${r2b.content[0].text}`);
+    const landedRe = readdirSync(join(share, "inbox", "mail", "workstation")).find((f) => f.includes("Rev0.17.0实测与两处更正"));
+    assert.ok(landedRe, "去空白与冒号后的标题应正常进文件名");
+    const r2c = await send.execute("t", { to: "workstation", subject: "Re: 甲骨文东京出口：已排期", body: "正文" });
+    assert.doesNotMatch(r2c.content[0].text, /⚠/, "全角冒号同理（它不在非法字符表里，不影响长度）");
+    ok("发信：未超限的标题不误告警（含空格 / 半角冒号 / 全角冒号）");
 
     // B：bodyFile——长正文不需要在上下文里重复一遍
     const bodyFile = join(tmpdir(), `devmail-body-${Date.now()}.md`);
@@ -548,6 +557,43 @@ function writeMail(share, device, name, fields) {
     if (backup === null) rmSync(join(dataDir, "config.json"), { force: true });
     else writeFileSync(join(dataDir, "config.json"), backup);
     rmSync(share, { recursive: true, force: true });
+  }
+}
+
+// —— 9b. SMB 可达性预检（minibox 2026-11-28 补丁）——
+{
+  const core = require(join(APP, "lib", "core.cjs"));
+  const local = makeShare(["workstation"]);
+  try {
+    // 本地路径（包括测试里的临时共享、以及 Z:\ 这种映射盘）不适用预检：
+    // 预检只能探 UNC 主机名，把它判为“不可达”会让整条收发链路永远跑不到。
+    assert.equal(core.isShareReachable({ shareRoot: local }), true, "本地共享不该被预检拦掉");
+    assert.equal(core.shareHost("//100.90.55.36/share"), "100.90.55.36", "正斜杠 UNC 要能解析出主机");
+    assert.equal(core.shareHost("\\\\100.90.55.36\\share"), "100.90.55.36", "反斜杠 UNC 同样要能解析");
+    assert.equal(core.shareHost("C:\\MyWorkspace\\Share"), null, "盘符路径不是 UNC");
+
+    const host = "devmail-no-such-host.invalid";
+    const t0 = Date.now();
+    const dead = core.isShareReachable({ shareRoot: `//${host}/share` });
+    const ms = Date.now() - t0;
+    assert.equal(dead, false, "不存在的 SMB 主机应判为不可达");
+    assert.ok(ms < 8000, `不可达要远快于 Windows SMB 的 ~21 秒同步超时（本次 ${ms}ms）`);
+
+    const t1 = Date.now();
+    assert.equal(core.isShareReachable({ shareRoot: `//${host}/share` }), false, "缓存期内结论要一致");
+    assert.ok(Date.now() - t1 < 100, `同一主机在缓存期内不该再探测（本次 ${Date.now() - t1}ms）`);
+    ok("SMB 预检：本地路径放行；不可达主机快速返回并走缓存");
+
+    // 不可达时三个入口都快速返回，不抛异常（否则会卡住 pi 会话）
+    const cfg = { shareRoot: `//${host}/share`, deviceName: "workstation" };
+    assert.equal(core.snapshot(cfg).ok, false);
+    const sent = core.sendMessage(cfg, { to: "minibox", subject: "快速失败", body: "正文" });
+    assert.deepEqual(sent.sent, []);
+    assert.match(sent.errors.join("；"), /共享不可达/);
+    assert.deepEqual(core.archiveMessages(cfg, ["x.md"]).failed, ["x.md: 共享不可达"]);
+    ok("SMB 预检：不可达时 listInbox / sendMessage / archiveMessages 都不卡不抛");
+  } finally {
+    rmSync(local, { recursive: true, force: true });
   }
 }
 
