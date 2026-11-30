@@ -707,6 +707,36 @@ function writeMail(share, device, name, fields) {
   rmSync(share, { recursive: true, force: true });
 }
 
+// —— 11b. 归档计数：消息用「封」，附件用「个非消息文件」（workstation 2026-11-30 指出的文案与实际不符）——
+{
+  const core = require(join(APP, "lib", "core.cjs"));
+  assert.equal(core.describeArchived(["20261126-1000-minibox-a.md"]), "1 封", "合约定的名字应叫「封」");
+  assert.equal(
+    core.describeArchived(["20261128-0934-minibox-devmail-smb-probe.patch"]),
+    "1 个非消息文件",
+    "按名字搬来的附件不该叫「封」（当时归档 .patch 就是被这么报的）",
+  );
+  assert.equal(
+    core.describeArchived(["20261126-1000-minibox-a.md", "x.patch", "notes.txt"]),
+    "1 封、2 个非消息文件",
+    "混合时应分开计数",
+  );
+  assert.equal(core.describeArchived([]), "0 项", "空集合给一个中性说法");
+  assert.equal(core.describeArchived(["C:\\dir\\20261126-1000-minibox-a.md"]), "1 封", "传全路径也只按 basename 判");
+
+  // 计数只应有一处实现：扩展与 CLI 都调 core.describeArchived，不许各自再写「N 封」
+  for (const rel of ["pi/extension.ts", "cli/devmail.mjs"]) {
+    const src = readFileSync(join(APP, rel), "utf8");
+    assert.match(src, /describeArchived\(/, `${rel} 的归档回显没走统一计数`);
+    assert.doesNotMatch(
+      src,
+      /(已归档|已读归档：)\s*\$\{[^}]*length\}/,
+      `${rel} 里还留着各自拼的长度计数（会与消息/附件混在一起）`,
+    );
+  }
+  ok("归档计数：消息「封」/附件「个非消息文件」，且扩展与 CLI 共用一处实现");
+}
+
 // —— 12. 表单空值不抹掉手写的设备名，并且旧 config 留 bak ——
 {
   const svc = require(join(APP, "service", "index.cjs"));
