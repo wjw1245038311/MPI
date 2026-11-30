@@ -584,6 +584,29 @@ function writeMail(share, device, name, fields) {
     assert.ok(Date.now() - t1 < 100, `同一主机在缓存期内不该再探测（本次 ${Date.now() - t1}ms）`);
     ok("SMB 预检：本地路径放行；不可达主机快速返回并走缓存");
 
+    // 回归（workstation 2026-11-30）：应用服务跑在 Electron 主进程里，process.execPath 就是
+    // electron.exe。少了 ELECTRON_RUN_AS_NODE，`-e` 起的是一个 GUI 进程：它不会退出，
+    // 被我们自己的超时踢掉（status=null）→ 永远判为“不可达”，而 pi 扩展里同一段代码是好的。
+    // 这里直接拿仓库里的 electron.exe 跑一次探测脚本，要求它自己给出退出码。
+    const electronExe = join(HERE, "..", "node_modules", "electron", "dist", "electron.exe");
+    if (existsSync(electronExe)) {
+      const { spawnSync } = await import("node:child_process");
+      const spec = core.probeChildSpec("127.0.0.1");
+      assert.equal(spec.options.env.ELECTRON_RUN_AS_NODE, "1", "探测子进程必须声明以 node 方式运行");
+      const t2 = Date.now();
+      const got = spawnSync(electronExe, spec.args, spec.options);
+      const ms2 = Date.now() - t2;
+      assert.notEqual(
+        got.status,
+        null,
+        `electron.exe 跑探测脚本没拿到退出码（信号 ${got.signal}、耗时 ${ms2}ms）——就是 11-30 现场那个故障`,
+      );
+      assert.ok(ms2 < 3000, `子进程应在超时前自己结束（本次 ${ms2}ms）`);
+      ok("SMB 预检：子进程在 electron.exe 下也能以 node 方式结束（ELECTRON_RUN_AS_NODE）");
+    } else {
+      console.log("SKIP electron 探测回归：仓库里没有 node_modules/electron");
+    }
+
     // 不可达时三个入口都快速返回，不抛异常（否则会卡住 pi 会话）
     const cfg = { shareRoot: `//${host}/share`, deviceName: "workstation" };
     assert.equal(core.snapshot(cfg).ok, false);
