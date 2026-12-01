@@ -36,10 +36,26 @@ import nobitaAvatarUrl from "../../../../resources/nobita.jpg";
 const USER_MESSAGE_NAV_MIN_ITEMS = 2;
 // Distance from the transcript bottom that counts as "at the latest": half of
 // the visible viewport, so it scales with window size / resolution instead of
-// a fixed pixel count. Scrolling back down partway into a reply re-arms
-// auto-follow well before hitting the very bottom; scrolling up past this band
-// is a deliberate read-history gesture and pauses follow.
+// a fixed pixel count. 只用于「是否显示浮动的跳转按钮」——那是导航提示，宽松一点更好用。
 const nearBottomPx = (el: HTMLElement): number => Math.floor(el.clientHeight / 2);
+
+/** 视口底边到内容末尾的像素差。 */
+const bottomGapPx = (el: HTMLElement): number => el.scrollHeight - el.scrollTop - el.clientHeight;
+
+// 「重新武装跟随」的阈值必须比 nearBottomPx 严得多（2026-12-01 桌面端复盘）：
+//
+// 用户口径：「我移动到上面，MPI 有新输入不该刷新对话框，除非已经拉到最下方了」。
+// 旧实现两者混用同一个半屏阈值，于是向上滚到「距底 300px」仍在带内 → 下一次
+// rememberScrollPosition 就把 stick 置回 true → 流的每一段 delta、以及**展开
+// 思考块 / 工具卡**引起的高度变化都被 pin() 拽回底部。用户看到的就是
+// 「我明明已经滚上去了，随便展开一个块就乱跳」。
+//
+// 现在只认「真的在底部」：24px 覆盖亚像素与四舍五入残差，但远小于一屏。
+// 想回到跟随态，滚到底（或点「跳转到最新」）——那是唯一没有歧义的信号。
+// 现在只认「真的在底部」：24px 覆盖亚像素与四舍五入残差，但远小于一屏。
+// 想回到跟随态，滚到底（或点「跳转到最新」）——那是唯一没有歧义的信号。
+const STICK_RESUME_PX = 24;
+const atAbsoluteBottom = (el: HTMLElement): boolean => bottomGapPx(el) < STICK_RESUME_PX;
 
 export function Chat() {
   const activeThreadId = useStore((s) => s.activeThreadId);
@@ -122,9 +138,19 @@ export function Chat() {
   // scrollbar drag, or keys, even a little. Unlike a per-frame distance check
   // this survives large content deltas during fast streaming (a growth larger
   // than the near-bottom band must not silently disable auto-follow — that
-  // forced users to scroll down manually after each turn). Re-armed when the
-  // user scrolls back into the near-bottom band.
+  // forced users to scroll down manually after each turn). Re-armed only when
+  // the user reaches the real bottom (STICK_RESUME_PX), never merely "close".
   const stickRef = useRef(true);
+  // stickRef 的**渲染态镜像**。stickRef 改动不触发渲染，而 `.sticking` 类（它会关闭
+  // 浏览器滚动锚定）必须跟着跟随意图走：之前这个类绑在「距底 < 半屏」上，于是
+  // 「向上滚一点、仍在带内」时锚定被关、又没有 pin（stick=false），此时展开一个
+  // 视口上方的思考块 → 上方内容变高、无人补偿 → 视口被推走，也就是「乱跳」。
+  const [following, setFollowing] = useState(true);
+  /** 改跟随意图的唯一入口：ref + 渲染态一起更新。 */
+  const updateStick = (next: boolean) => {
+    stickRef.current = next;
+    setFollowing((prev) => (prev === next ? prev : next));
+  };
   // Last scrollTop seen by handleUserScroll. Programmatic writes sync this
   // first, so their scroll events read as "no direction change" and never get
   // mistaken for a user scrolling up (or down).
@@ -232,7 +258,7 @@ export function Chat() {
     if (!el || !activeThreadId) return;
     if (isRestoring()) return; // 恢复期间不覆盖记忆（见 restoreGuardRef 注释）
     lastScrollTopRef.current = el.scrollTop;
-    const near = el.scrollHeight - el.scrollTop - el.clientHeight < nearBottomPx(el);
+    const near = bottomGapPx(el) < nearBottomPx(el);
     // 记住「位置 + 当时的跟随意图」：只记 top 不够——如果用户本来就在底部跟随，
     // 换回这个会话时应当回到底部；如果本来在上翻阅读，要回到那个 offset。
     scrollPositionsRef.current.set(activeThreadId, {
@@ -242,15 +268,17 @@ export function Chat() {
       // 跟随态不需要锚；阅读态必须带锚，否则后续任意一次滚动都会把锚冲掉。
       anchor: stickRef.current ? undefined : (captureAnchor(el) ?? undefined),
     });
-    // 距离只用于「重新武装」跟随（用户滚回底部附近），绝不用于解除：
+    // 距离只用于「重新武装」跟随（用户滚回真正的底部），绝不用于解除：
     // 任何真实上滚输入（滚轮/滚动条/键盘）都会先被方向检测捕获
     // （handleWheel / handleUserScroll 的上移分支）。而 stick=true 时距离
     // 单独超出跟随带只可能来自布局变化——content-visibility 高度解析 +
     // 浏览器滚动锚定产生的非用户位移，按距离解除会把流式跟随无声杀死。
     // 注意：本函数只在「有活跃输入」或程序化同步（stick 已为 true）时被调用；
     // 无输入的布局位移走 handleUserScroll 的只记录分支，不经过这里重新武装。
-    if (!stickRef.current && near) {
-      stickRef.current = true;
+    //
+    // 重新武装的阈值必须是 atAbsoluteBottom：阅读态下「离底还有半屏」不算到底。
+    if (!stickRef.current && atAbsoluteBottom(el)) {
+      updateStick(true);
     }
     setAtBottom(near);
   };
@@ -266,7 +294,7 @@ export function Chat() {
     // 连续滚动的微停顿；比按键窗口短——滚轮没有自动重复）。上下方向都记：
     // 下翻回带内同样要靠它重新武装跟随。
     wheelScrollUntilRef.current = performance.now() + 200;
-    if (e.deltaY < 0) stickRef.current = false;
+    if (e.deltaY < 0) updateStick(false);
   };
 
   const hasScrollGesture = () =>
@@ -299,7 +327,7 @@ export function Chat() {
     const prev = lastScrollTopRef.current;
     const cur = el.scrollTop;
     lastScrollTopRef.current = cur;
-    const near = el.scrollHeight - el.scrollTop - el.clientHeight < nearBottomPx(el);
+    const near = bottomGapPx(el) < nearBottomPx(el);
     if (prev !== null && cur < prev - 1) {
       // Upward. With gesture evidence: read-history intent, release follow.
       // Without: layout shift — record only, never re-arm or release.
@@ -313,7 +341,7 @@ export function Chat() {
         setAtBottom(near);
         return;
       }
-      stickRef.current = false;
+      updateStick(false);
       scrollPositionsRef.current.set(activeThreadId, {
         top: cur,
         max: el.scrollHeight - el.clientHeight,
@@ -323,10 +351,29 @@ export function Chat() {
       setAtBottom(near);
       return;
     }
-    // Non-upward. Re-arm only on user-driven movement back into the band —
-    // layout-induced downward shifts must not override a released follow.
+    // Non-upward（向下位移 / 不变）。
+    // 只有**用户驱动**回到**真正的底部**才重新武装跟随（见 STICK_RESUME_PX）：
+    // 曾经是「回到半屏带内就武装」，于是上滚 300px 后开一个思考块也会被拽回底部。
+    // 无手势的向下位移 = 布局位移，只记位置；阅读历史时还要带上锚点，否则
+    // 「上方内容变高 + 浏览器钳制」会让这段阅读位置在原地被冲掉。
     if (!hasScrollGesture()) {
-      scrollPositionsRef.current.set(activeThreadId, { top: cur, max: el.scrollHeight - el.clientHeight, stick: stickRef.current });
+      scrollPositionsRef.current.set(activeThreadId, {
+        top: cur,
+        max: el.scrollHeight - el.clientHeight,
+        stick: stickRef.current,
+        anchor: stickRef.current ? undefined : (captureAnchor(el) ?? undefined),
+      });
+      setAtBottom(near);
+      return;
+    }
+    if (!stickRef.current && !atAbsoluteBottom(el)) {
+      // 用户向下滚但还没到底：位置以用户为准，保持阅读态。
+      scrollPositionsRef.current.set(activeThreadId, {
+        top: cur,
+        max: el.scrollHeight - el.clientHeight,
+        stick: false,
+        anchor: captureAnchor(el) ?? undefined,
+      });
       setAtBottom(near);
       return;
     }
@@ -478,7 +525,7 @@ export function Chat() {
         // The restore layout-effect re-applies the saved position on the
         // count change that finalizes the turn; its rAF callback would snap
         // back up over a same-commit scroll. Queue ours after it instead.
-        stickRef.current = true;
+        updateStick(true);
         setAtBottom(true);
         const frame = requestAnimationFrame(() => {
           // 直接贴底，不做平滑动画：这段动画与随后每段 delta 的即时写入抢同一个
@@ -539,8 +586,8 @@ export function Chat() {
       }
       expected = el.scrollTop;
       lastScrollTopRef.current = el.scrollTop; // programmatic: not user intent
-      stickRef.current = mem.stick;
-      setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < nearBottomPx(el));
+      updateStick(mem.stick);
+      setAtBottom(bottomGapPx(el) < nearBottomPx(el));
     };
     apply();
     // 收尾：先撤 no-cv（视口外块高度会重新变回估算值 → 总高度再变一次），
@@ -642,7 +689,7 @@ export function Chat() {
       // currently sits instead of inheriting a stale stick from another thread.
       // 首次进入（本次进程内）：默认跟随底部。此时 transcript 还在分阶段渲染，
       // 用当下的 scrollTop 当记忆会存下被钳制的错值（切回来就落到顶部）。
-      stickRef.current = true;
+      updateStick(true);
       setAtBottom(true);
       lastScrollTopRef.current = el.scrollTop;
       scrollPositionsRef.current.set(activeThreadId, { top: el.scrollHeight, max: el.scrollHeight - el.clientHeight, stick: true });
@@ -653,14 +700,14 @@ export function Chat() {
       // Same-thread content growth: never write scrollTop while the user is
       // reading history — scroll events lag a frame, so a stale saved value
       // would yank an in-progress scroll-up back to the bottom.
-      const near = el.scrollHeight - el.scrollTop - el.clientHeight < nearBottomPx(el);
+      const near = bottomGapPx(el) < nearBottomPx(el);
       if (stickRef.current) {
         // Follow mode: pin straight to the new bottom (see the long comment
         // about content-visibility intermediate positions in git history).
         el.scrollTop = el.scrollHeight;
         markScrollWriter("commit-stick");
         lastScrollTopRef.current = el.scrollTop; // programmatic: not user intent
-        setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < nearBottomPx(el));
+        setAtBottom(bottomGapPx(el) < nearBottomPx(el));
         scrollPositionsRef.current.set(activeThreadId, { top: el.scrollTop, max: el.scrollHeight - el.clientHeight, stick: true });
       } else {
         // 阅读历史时的内容增长（工具输出/流式）：位置以**用户最后一次滚动**为准，
@@ -843,7 +890,7 @@ export function Chat() {
     if (!scroll || !activeThreadId) return;
     // 点导航跳转 = 明确的读历史意图：显式解除跟随。不能依赖滚动事件的方向
     // 检测——平滑滚动期间 pointerup 早已触发，上移事件会被判成布局噪声。
-    stickRef.current = false;
+    updateStick(false);
     const findTarget = () =>
       Array.from(scroll.querySelectorAll<HTMLElement>("[data-user-message-key]"))
         .find((node) => node.dataset.userMessageKey === key);
@@ -1220,7 +1267,7 @@ Right-click: switch working folder`
         <>
           <div className="chat-stage">
             <div
-              className={`chat-scroll${atBottom ? " sticking" : ""}`}
+              className={`chat-scroll${following ? " sticking" : ""}`}
               ref={scrollRef}
               onScroll={handleUserScroll}
               onWheel={handleWheel}
@@ -1294,7 +1341,7 @@ Right-click: switch working folder`
             onClick={() => {
               // 显式恢复跟随：平滑滚动期间 pointerup 早已触发，其下移事件查不到
               // 「活跃输入」，不能依赖滚动事件重新武装（同 jumpToUserMessage）。
-              stickRef.current = true;
+              updateStick(true);
               const el = scrollRef.current;
               if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
             }}

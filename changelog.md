@@ -18,6 +18,25 @@ MPI —— 基于 Pi coding agent 的桌面客户端。本文件记录近期各�
    的失败原因与文中描述一致；门控不满足时行上显示「已跳过」且不进「N 条失败待查看」。命令行：
    `npm test -- markdown`（slug / 锚点）与 `npm test -- manual-sync`。
 
+2. **修：会话运行时「移到上面看历史，随便展开一个思考块 / 工具卡就乱跳」**
+   成因是「重新武装贴底跟随」的标准写错了。`rememberScrollPosition()` 里用 `nearBottomPx`
+   （半屏，≈300px）判断「是否回到跟随态」，于是往上滚不到半屏时 `stick` 会立刻被置回
+   `true`：此后流的每一段 delta、以及**展开块引起的高度变化**（`pin()` 是 `stick` 驱动的
+   ResizeObserver 贴底）都会把视口拽回底部。同时 `.chat-scroll.sticking`（关掉浏览器滚动锚定
+   的那条）也绑在「距底 < 半屏」上，阅读态因此既没有锚定、也没有 pin，展开内容时视口被无声
+   推走。
+
+   现在两个阈值彻底分开：**浮动「跳转到最新」按钮**仍用半屏（导航提示，宽松更好用）；
+   **重新武装跟随**只认「真的在底部」（`STICK_RESUME_PX = 24`）。`.sticking` 类改成跟
+   `stick` 意图走（`following` 镜像），阅读态保留滚动锚定。
+
+   验证方式：会话流式输出时往上滚两屏 → 展开任意一个思考块 / 工具卡：「思考过程 · N 字」标题
+   下方展开内容，视口**停在原处不动**（此前会被拽到底部）；再发一条新消息，视口也不动，右下角
+   会出现「跳转到最新」。滚到底（或点该按钮）→ 重新跟随，新内容自动贴底。取证：
+   `rg '"scroll-pin"' <userData>/logs/mpi-diag.log | tail -40`，阅读态应为 `stick:false` +
+   `skipped:"not-stick"` 且 `scrollTop` 稳定不变。`npm test -- chat-scroll`（新增三条护栏：
+   `STICK_RESUME_PX ≤ 40`、重整必须用 `atAbsoluteBottom`、`stickRef` 只能经 `updateStick()` 修改）。
+
 ## v0.17.0（2026-11-26）
 
 > 定时任务改造（`docs/AUTOMATION-ROADMAP.md` 批次 A–D + minibox 2026-11-26 评审清单的 P0 四条）。

@@ -106,12 +106,67 @@ for (const source of ["ro-content", "ro-scroller"]) {
 
 // --- ② 贴底态关闭滚动锚定 ---------------------------------------------------
 
-assert.ok(/className=\{`chat-scroll\$\{atBottom \? " sticking" : ""\}`\}/.test(chat), ".chat-scroll 必须按贴底态加 sticking 类");
+// `.sticking` 只跟「跟随意图」（stick/following），不跟「距底 < 半屏」：
+// 后者会让上滚 300px 的阅读态也关掉滚动锚定，此时展开上方思考块就把视口推走
+// （2026-12-01 复现：「我移到上面，展开一个块就乱跳」）。
+assert.ok(
+  /className=\{`chat-scroll\$\{(?:following|atBottom) \? " sticking" : ""\}`\}/.test(chat),
+  ".chat-scroll 必须按跟随意图加 sticking 类",
+);
 assert.ok(/\.chat-scroll\.sticking\s*\{[^}]*overflow-anchor:\s*none/.test(css), "styles.css 必须给 .chat-scroll.sticking 设 overflow-anchor: none");
 // 反向护栏：不能在阅读态也关掉锚定——那会让长会话上翻时位置漂移。
 const stickyRule = css.match(/\.chat-scroll\.sticking\s*\{[^}]*\}/)?.[0] || "";
 assert.ok(!/^\.chat-scroll\s*\{[^}]*overflow-anchor/m.test(css), ".chat-scroll 基础规则不得无条件关闭锚定（只在 sticking 态关）");
 assert.ok(stickyRule.length > 0);
+
+// --- ②b 重新武装跟随的阈值必须严于「半屏带」 ---------------------------------
+//
+// 用户口径（2026-12-01）：「我移动到上面，MPI 有新输入不应该刷新对话框，除非已经
+// 拉到最下方了」。旧实现把「重新武装」与「浮动按钮的显示阈值」混用同一个半屏值
+// nearBottomPx，于是上滚 < 半屏即被判定「还在跟随」，此后每条 delta 与每次展开块
+// 都被 pin() 拽回底部 —— 用户看到的就是「随便展开一个思考块就乱跳」。
+{
+  const resume = chat.match(/const STICK_RESUME_PX = (\d+);/);
+  assert.ok(resume, "必须定义 STICK_RESUME_PX —— 重新武装跟随的阈值");
+  const px = Number(resume[1]);
+  assert.ok(px > 0 && px <= 40, `STICK_RESUME_PX 必须是「真的在底部」的量级（≤40px），当前 ${px}`);
+  assert.ok(
+    chat.includes("const atAbsoluteBottom = (el: HTMLElement): boolean => bottomGapPx(el) < STICK_RESUME_PX;"),
+    "必须用 atAbsoluteBottom() 判定是否回到跟随态",
+  );
+  // 反向护栏：重新武装不得再用半屏带（否则 bug 原样复现）。
+  assert.ok(
+    !/if \(!stickRef\.current && near\)/.test(chat),
+    "重新武装跟随不得用 near（半屏带）——必须用 atAbsoluteBottom（2026-12-01 回归）",
+  );
+  assert.ok(
+    /if \(!stickRef\.current && !atAbsoluteBottom\(el\)\)/.test(chat),
+    "向下滚动但未到底时必须保持阅读态（不得提前重新武装）",
+  );
+  // 阅读态的无手势位移也要带锚点，否则上方内容变高会把阅读位置冲掉。
+  assert.ok(
+    chat.includes("anchor: stickRef.current ? undefined : (captureAnchor(el) ?? undefined),"),
+    "记录位置时，阅读态必须带锚点（布局位移下位置才不漂）",
+  );
+}
+
+// --- ②c 跟随意图必须同步到渲染态（.sticking / 浮动按钮） ---------------------
+//
+// stickRef 改动不触发渲染。`.sticking` 若绑在 atBottom 上，就会出现
+// 「stick=false 但仍在半屏带内」→ 锚定被关且无人 pin → 展开块把视口推走。
+{
+  assert.ok(chat.includes("const updateStick = (next: boolean) =>"), "必须有统一的 updateStick() 入口");
+  assert.ok(
+    /const \[following, setFollowing\] = useState\(true\)/.test(chat),
+    "跟随意图必须有渲染态镜像（following）",
+  );
+  const badAssign = [...chat.matchAll(/stickRef\.current = (?!next;)/g)];
+  for (const m of badAssign) {
+    const line = chat.slice(Math.max(0, m.index - 200), m.index + 40).split(String.fromCharCode(10)).slice(-3).join(String.fromCharCode(10));
+    assert.fail(`stickRef 必须只经 updateStick() 修改，发现有直接赋值：
+${line}`);
+  }
+}
 
 // --- ③ 回合结束的贴底不做平滑动画 -------------------------------------------
 
