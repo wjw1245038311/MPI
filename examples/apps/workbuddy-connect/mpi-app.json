@@ -4,7 +4,7 @@
     "zh": "WorkBuddy 模型接入",
     "en": "WorkBuddy Connect"
   },
-  "version": "2.0.7",
+  "version": "2.0.8",
   "category": "model",
   "description": {
     "zh": "把本机已登录的 WorkBuddy（腾讯 CodeBuddy Code 桌面版）模型接入 MPI：直连其 OpenAI 兼容网关，工具调用由 pi 执行、支持流式与真实 usage，并每天自动签到领取积分。不再需要 WorkBuddy CLI。",

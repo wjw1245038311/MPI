@@ -16,9 +16,9 @@
 
 const { execFileSync } = require("node:child_process");
 const { createDecipheriv, createHash } = require("node:crypto");
-const { existsSync, readFileSync } = require("node:fs");
+const { existsSync, readdirSync, readFileSync } = require("node:fs");
 const { homedir } = require("node:os");
-const { join } = require("node:path");
+const { join, dirname } = require("node:path");
 
 const AAD_DOMAIN = Buffer.from("WB-AAD\0", "ascii");
 const STANDARD_FORMAT_ID_FIELD = "WBEV1";
@@ -123,6 +123,63 @@ function exeCandidates(explicit) {
   return out;
 }
 
+/**
+ * WorkBuddy 5.12+ 把顶层 `WorkBuddy.exe` 改成了启动器 stub：跑 `ELECTRON_RUN_AS_NODE=1 -e`
+ * 时它只做自更新/激活（打印 activation-log），并不执行我们的取密钥脚本。真正能跑该脚本、
+ * 提供 `electron_browser_workbuddy_storage` 绑定的是版本目录里的内层二进制
+ * `versions/<当前版本>/WorkBuddy-app.exe`。这里在定位到顶层 exe 后，尝试改指内层真身；
+ * 找不到 versions/ 目录（≤5.11 的单二进制旧版）就原样返回顶层 exe，保持向后兼容。
+ */
+const INNER_NAMES = process.platform === "win32" ? ["WorkBuddy-app.exe"] : ["WorkBuddy-app"];
+const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)/;
+const verKey = (name) => {
+  const m = SEMVER_RE.exec(name);
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+};
+const cmpVer = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+
+function findInnerBinary(topExe) {
+  try {
+    const versionsDir = join(dirname(topExe), "versions");
+    if (!existsSync(versionsDir)) return null;
+    let entries = [];
+    try {
+      entries = readdirSync(versionsDir, { withFileTypes: true });
+    } catch {
+      return null;
+    }
+    // 候选：真正含内层可执行文件的版本目录（跳过 . 开头的 stub 标记与非法名）
+    const cands = [];
+    for (const e of entries) {
+      if (!e.isDirectory() || e.name.startsWith(".")) continue;
+      const ver = verKey(e.name);
+      if (!ver) continue;
+      for (const n of INNER_NAMES) {
+        const p = join(versionsDir, e.name, n);
+        if (existsSync(p)) {
+          cands.push({ ver, name: e.name, path: p });
+          break;
+        }
+      }
+    }
+    if (!cands.length) return null;
+    cands.sort((a, b) => cmpVer(b.ver, a.ver)); // 高版本在前
+    // 启动器用 `versions/.<x.y.z>.stub` 目录标记当前版本，优先采信它
+    const stubNames = entries
+      .filter((e) => e.isDirectory())
+      .map((e) => /^\.(.+)\.stub$/.exec(e.name))
+      .filter(Boolean)
+      .map((m) => m[1]);
+    for (const sv of stubNames) {
+      const hit = cands.find((c) => c.name === sv);
+      if (hit) return hit;
+    }
+    return cands[0];
+  } catch {
+    return null;
+  }
+}
+
 function resolveExe({ explicit, log } = {}) {
   let tried = 0;
   let hit = "";
@@ -154,6 +211,11 @@ function resolveExe({ explicit, log } = {}) {
     }
   }
   if (hit) {
+    const inner = findInnerBinary(hit);
+    if (inner) {
+      if (log) log(`已定位 WorkBuddy.exe：${hit}（启动器）→ 改用内层可执行文件（版本 ${inner.name}）：${inner.path}`);
+      return inner.path;
+    }
     if (log) log(`已定位 WorkBuddy.exe：${hit}`);
     return hit;
   }
