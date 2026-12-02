@@ -4,6 +4,37 @@ MPI —— 基于 Pi coding agent 的桌面客户端。本文件记录近期各�
 
 **维护约定**：每次提交更新后，将改动追加到下方 `Unreleased` 小节；打包发版时把 `## Unreleased` 整体改名为 `## vX.Y.Z（日期）`（**不要留下空的 Unreleased 小节**——`scripts/test-manual-sync.mjs` 要求每个存在的分节至少 1 条；下一次改动再新建 Unreleased）。每个功能/优化条目附一段独立换行的「验证方式：」，写清如何在应用里操作确认该条生效（供安装后逐条实测）。**已发布的小节不允许再改写**；后续修正写进新的小节（如「修：上一版引入的 X」）——历史版本是给人回溯用的，改它等于造假。
 
+## Unreleased
+
+1. **新：对话里直接渲染可交互的 HTML 面板**
+   模型用 ```` ```widget ````（裸 HTML）或 ```` ```show_widget ````（JSON，带标题）围栏输出时，
+   消息气泡里会出现一个可输入、可点按钮、能画图表的真面板，不再只是代码块。
+
+   面板跑在只带 `allow-scripts` 的沙箱 iframe 里（不给 `allow-same-origin`，拿不到 MPI 的
+   cookie、也碰不到主界面）。面板里拿到的样式与脚本能力由一份自带 CSP 的固定骨架文档提供，
+   不继承主窗口策略——所以在不放松主窗口安全设置的前提下，面板能跑 `new Function` 类图表库。
+
+   高度随内容自适应；**超过一屏时默认裁到单屏、内部滚动**，头部给「展开」看完整内容，
+   不让一块 1600px 的计算器把后面的对话顶出视野。流式生成过程中只做增量 patch，
+   你在面板里输入的内容不会被下一个字冲掉；定稿后才跑脚本。
+
+   头部四个按钮：展开 / 代码 / 复制 / 预览栏。**「预览栏」把面板搬到右侧预览栏**，
+   消息滚动后仍可继续操作（复杂面板尤其需要）。
+
+   验证方式：新建会话，发送——
+   ````
+   来个面板：
+   ```widget
+   <div style="padding:12px"><input id="a" value="0"><button id="b">算</button><div id="o"></div>
+   <script>document.getElementById('b').onclick=function(){document.getElementById('o').textContent='结果 '+(Number(document.getElementById('a').value)+1)}</script></div>
+   ```
+   ````
+   应出现输入框与按钮，点按钮后出现「结果 1」。改数字再点，结果跟着变。
+   再点头部「预览栏」：右侧出现同名标签页，面板可继续操作；连续发几条消息把原面板滚走，
+   预览栏里那份仍在。普通 ```` ```html ```` / ```` ```json ```` 代码块不受影响。
+   命令行：`npm test -- widget`；沙箱行为：`node_modules/electron/dist/electron.exe scripts/test-widget-sandbox.cjs`
+   与 `scripts/test-widget-panel.cjs`。
+
 ## v0.17.1（2026-12-01）
 
 1. **文档：用户手册「定时任务」一章重写（中 / 英同步）**

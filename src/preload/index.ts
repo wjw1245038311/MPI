@@ -128,6 +128,11 @@ const api = {
     readPreview: (absPath: string, projectRoot?: string) => ipcRenderer.invoke("app:readPreview", absPath, projectRoot),
     savePreviewHtml: (args: { absPath: string; projectRoot?: string; html: string }) =>
       ipcRenderer.invoke("app:savePreviewHtml", args),
+    /** 对话内 HTML 面板：取一个沙箱 URL（每次挂载现取，超上限时旧的会被淘汰）。 */
+    createWidgetUrl: () => ipcRenderer.invoke("app:createWidgetUrl") as Promise<{ url: string }>,
+    /** 把面板 HTML 写入快照目录，返回绝对路径；失败时 ok=false（如内容过大）。 */
+    saveWidgetSnapshot: (args: { html: string; title?: string }) =>
+      ipcRenderer.invoke("app:saveWidgetSnapshot", args) as Promise<{ ok: boolean; path?: string }>,
     showFileContextMenu: (absPath: string, ctx?: { cwd?: string; rel?: string; copyPath?: boolean }) =>
       ipcRenderer.invoke("app:showFileContextMenu", absPath, ctx),
     /** 对话里附件卡片的右键菜单（资源管理器 / 默认应用 / 复制路径）。 */

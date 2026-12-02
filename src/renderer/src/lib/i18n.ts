@@ -33,6 +33,18 @@ const exact: Record<string, string> = {
   // the DOM bridge records it as the node's original; without a reverse entry
   // the label stays stuck in English once the real (zh) config arrives.
   "调整导航栏宽度": "Resize sidebar",
+  // 对话内 HTML 面板（docs/MESSAGE-WIDGET-PLAN.md §4.9）。组件已按 language 分支取词，
+  // 这里补一份是为了 DOM 语言桥在切换语言时能反查（与其它组件同惯例）。
+  "交互面板": "Interactive panel",
+  "展开面板": "Expand panel",
+  "收起面板": "Collapse panel",
+  "查看代码": "View code",
+  "复制代码": "Copy code",
+  "正在创建面板…": "Creating panel…",
+  "正在生成面板…": "Building panel…",
+  "面板渲染失败": "Panel failed to render",
+  "技术细节": "Technical detail",
+  "面板初始化超时": "Widget initialization timed out",
   "手机远程控制（云中继）": "Phone remote control (cloud relay)",
   "打开手机远程控制配置": "Open phone remote control settings",
   "拖动调整导航栏宽度；双击恢复默认": "Drag to resize; double-click to reset",

@@ -100,6 +100,8 @@ import {
 import { ensureSecretBrokerDirs, ingestSecretRequests, sweepSecretReceipts } from "./secret-broker";
 import { listObservedTools, recordToolCall } from "./observed-tools";
 import { createHtmlPreviewUrl } from "./html-preview-protocol";
+import { createWidgetUrl } from "./widget-protocol";
+import { saveWidgetSnapshot } from "./widget-snapshot";
 import {
   getAuthPath,
   getDiagnostics,
@@ -7154,6 +7156,13 @@ function remoteSafeEventValue(value: unknown, depth = 0, maskPaths = true): unkn
   });
   ipcMain.handle("app:savePreviewHtml", (_e, args: { absPath?: string; projectRoot?: string; html?: string }) => {
     return writePreviewHtml(args?.absPath || "", args?.projectRoot, args?.html || "");
+  });
+  // 对话内 HTML 面板：只签发骨架 URL，不接收模型产出的任何 HTML（内容走 postMessage）。
+  ipcMain.handle("app:createWidgetUrl", () => ({ url: createWidgetUrl() }));
+  // 「在预览栏打开」：把面板 HTML 写一份到快照目录，返回路径交给 openPreview。
+  ipcMain.handle("app:saveWidgetSnapshot", (_e, args: { html?: string; title?: string }) => {
+    const path = saveWidgetSnapshot(args?.html || "", args?.title || "widget");
+    return path ? { ok: true, path } : { ok: false };
   });
   ipcMain.handle("app:showFileContextMenu", (event, absPath: string, ctx?: { cwd?: string; rel?: string; copyPath?: boolean }) => {
     if (!absPath || !existsSync(absPath)) return { ok: false, error: "File not found" };

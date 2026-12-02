@@ -1,6 +1,8 @@
-import { memo, useEffect, useMemo, useState, type ReactNode, type Ref } from "react";
+import { memo, createContext, useContext, useEffect, useMemo, useState, type ReactNode, type Ref } from "react";
 import { renderMd } from "./md-pipeline";
 import { useStore } from "../store";
+import { WidgetPanel } from "../components/WidgetPanel";
+import { isWidgetFenceLang, parseWidgetFence } from "./widget-fence";
 
 function extractText(node: ReactNode): string {
   if (node == null || typeof node === "boolean") return "";
@@ -368,14 +370,40 @@ function makeImgComponent(fileBasePath?: string | null, projectRoot?: string | n
   };
 }
 
+// --- 对话内 HTML 面板 ---------------------------------------------------------
+// 围栏解析在 ./widget-fence.ts（纯函数，可单测）；沙箱与协议见 docs/MESSAGE-WIDGET-PLAN.md。
+//
+// 流式判定：Markdown 的 noCache 就是「这份文本还在变」的信号，正好对应面板的
+// update（只 patch DOM、不跑脚本）与 finalize（重建 + 按序跑脚本）两阶段。
+// 用 context 传递而不进组件参数：MD_COMPONENTS 与缓存元素树是跨实例共享的，
+// 把 streaming 烘进去会让首发流式的内容卡在 streaming 状态。
+const WidgetStreamingContext = createContext(false);
+
+function WidgetFenceBlock({ lang, code }: { lang: string; code: string }) {
+  const streaming = useContext(WidgetStreamingContext);
+  const parsed = useMemo(() => parseWidgetFence(lang, code), [lang, code]);
+  // 解析不出可渲染内容（如 show_widget 还没写到 widget_code）时保留代码块，
+  // 让用户至少能看到模型正在写什么。
+  if (!parsed || (!parsed.html && !streaming)) {
+    return <CodeBlock className={`language-${lang}`}>{code}</CodeBlock>;
+  }
+  return <WidgetPanel data={parsed} streaming={streaming || undefined} />;
+}
+
 const MD_COMPONENTS = {
   pre: ({ children }: any) => <>{children}</>,
   code: ({ className, children, ...rest }: any) => {
     const isBlock = /hljs|language-/.test(className || "") || extractText(children).includes("\n");
-    if (isBlock && /language-mermaid/i.test(className || "")) {
-      return <MermaidDiagram code={extractText(children)} />;
+    if (isBlock) {
+      const lang = (className || "").match(/language-([\w-]+)/)?.[1] || "";
+      // 对话内 HTML 面板（docs/MESSAGE-WIDGET-PLAN.md）：围栏语法见 lib/widget-fence.ts。
+      // 放在 mermaid 之前判，两者互斥（语言标记不同）。
+      if (isWidgetFenceLang(lang)) return <WidgetFenceBlock lang={lang} code={extractText(children)} />;
+      if (/language-mermaid/i.test(className || "")) {
+        return <MermaidDiagram code={extractText(children)} />;
+      }
+      return <CodeBlock className={className}>{children}</CodeBlock>;
     }
-    if (isBlock) return <CodeBlock className={className}>{children}</CodeBlock>;
     return (
       <code className="inline-code" {...rest}>
         {children}
@@ -479,6 +507,11 @@ export const Markdown = memo(
       if (noCache) return renderMd(src, components);
       return cachedRenderMd(src, `${fileBasePath ?? ""}\u0001${projectRoot ?? ""}`, components);
     }, [src, fileBasePath, projectRoot, noCache]);
-    return <div className="md" ref={containerRef}>{node}</div>;
+    // noCache 同时当作「内容还在流式」的信号，供对话内面板区分 update/finalize。
+    return (
+      <div className="md" ref={containerRef}>
+        <WidgetStreamingContext.Provider value={!!noCache}>{node}</WidgetStreamingContext.Provider>
+      </div>
+    );
   },
 );

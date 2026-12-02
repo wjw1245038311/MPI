@@ -14,6 +14,7 @@ import { registerHtmlPreviewProtocol, registerHtmlPreviewScheme } from "./html-p
 import { registerPdfViewerProtocol, registerPdfViewerScheme } from "./pdf-viewer-protocol";
 import { registerTodoAttachmentProtocol, registerTodoAttachmentScheme } from "./todo-attachment-protocol";
 import { registerChatAttachmentProtocol, registerChatAttachmentScheme } from "./chat-attachment-protocol";
+import { registerWidgetProtocol, registerWidgetScheme } from "./widget-protocol";
 import { collectReferencedAttachmentNames } from "./attachment-gc";
 import { getSessionsDir, listAllSessionFiles } from "./session-store";
 import { threadUuidFromSessionFile } from "./messaging/channel-threads";
@@ -153,6 +154,9 @@ app.on("child-process-gone", (_event, details) => {
 registerHtmlPreviewScheme();
 registerPdfViewerScheme();
 registerTodoAttachmentScheme();
+// 对话内 HTML 面板（docs/MESSAGE-WIDGET-PLAN.md）：自定义协议不继承主窗口 CSP，
+// 因此骨架可以带 'unsafe-eval' 而不用给整个 renderer 放权（scripts/test-widget-sandbox.cjs 实测）。
+registerWidgetScheme();
 // 聊天里的视频附件（渲染层 <video src=chatatt://…>，见 chat-attachment-protocol.ts）
 registerChatAttachmentScheme();
 
@@ -496,6 +500,7 @@ if (!gotLock) {
     registerPdfViewerProtocol();
     registerTodoAttachmentProtocol();
     registerChatAttachmentProtocol();
+    registerWidgetProtocol();
     // 聊天附件区按总量上限清理（视频会积累）。
     // P2 起：**只清没有任何会话引用的**——被引用的永不自动删（删了历史消息就只剩占位卡片，
     // 而主机应当是最全的备份）。超上限且无可删对象时不再静默删别人的附件，只报告出来。

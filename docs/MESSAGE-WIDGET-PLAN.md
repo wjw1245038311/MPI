@@ -1,0 +1,447 @@
+# 对话内 HTML 面板（Widget）实施方案
+
+<!-- created=2026-12-01 · updated=2026-12-01 · 依据=WorkBuddy 5.12.2 app.asar 解包阅读 + 本仓实测 · 覆盖版本=MPI 0.17.1 · 状态=现行（P0 已实施并验收） -->
+
+> 面向：维护这套功能的人或 agent。本文定 P0（围栏 + 沙箱 + 高度协议），P1 / P2 只列范围。
+> P0 已于 2026-12-01 实施并人工验收通过，实现与本文的差异见文末「实施记录」。
+> 对照对象是 WorkBuddy 对话里的「可操作 HTML 卡片」，机制细节见 §8。
+
+---
+
+## 结论
+
+**选 B（已实测确认）：自定义协议 `mpiwidget:` 返固定骨架 + postMessage 推送模型产出的 HTML。**
+
+三个前置疑问于 2026-12-01 在 Electron 33.4.11 上实测完成（`scripts/test-widget-sandbox.cjs`，15 条断言全过）：
+
+| 实测结论 | 数值 | 对方案的影响 |
+|---|---|---|
+| **自定义协议的文档不继承宿主 CSP** | 面板内 `new Function` 正常返回 `2` | 方案 B 成立；主窗口不必加 `unsafe-eval` |
+| **`srcdoc` / `blob:` 继承宿主 CSP** | 同一份代码在两种形态下都被拒（`EvalError`） | 方案 A 彻底失效；除非给整个 renderer 加 `unsafe-eval` |
+| **自带 `<meta CSP>` 在三种形态下都生效** | 探针图片被 `img-src` 拦下并触发违规事件 | §4.3 的骨架 CSP 是真防护，不是摆设 |
+| **无 `allow-same-origin` 下双向 postMessage 可用** | 三个形态均 `ok` | G4 隔离目标与消息协议不冲突 |
+
+理由三条：主窗口 CSP 不含 `unsafe-eval`，而 `srcdoc` / `blob:` 会继承宿主策略（方案 A 失效，已实测）；iframe 要 `allow-scripts` 但**不能**给 `allow-same-origin`（方案 C 的 `pi-preview:` 语义相反）；骨架固定不变，流式过程中才不必重载 iframe。
+
+---
+
+## 1. 目标与非目标
+
+### 1.1 目标
+
+| 编号 | 目标 | 可判定标准 |
+|---|---|---|
+| G1 | ```` ```widget ```` / ```` ```show-widget ```` 围栏在消息气泡内渲染为可交互面板 | 粘贴样例后出现输入框与按钮，点击改变页面状态 |
+| G2 | 面板高度随内容自适应，无内层滚动条 | 内容增高时外层消息区滚动，面板内部不出现纵向滚动条 |
+| G3 | 流式过程中不重建 iframe、不闪白、不丢状态 | 流式增长期间面板内已填的输入值保持不变 |
+| G4 | 面板与宿主不同源 | `sandbox` 不含 `allow-same-origin`；面板内 `parent.document` 抛错 |
+
+### 1.2 非目标
+
+| 编号 | 不做 | 归属 |
+|---|---|---|
+| N1 | 导出 PNG、另存 HTML（需 `foreignObject` + canvas 合成） | P2 |
+| N2 | 宿主设计 token 注入（主题跟随）；P0 只预留 `widget:theme` 分支 | P1 |
+| N3 | `window.sendPrompt` 回填输入框、本地图片转 dataURL | P1 / P2 |
+| N4 | 手机端 PWA（走 `mobile/pwa/src/lib/markdown-lite.ts`，另立方案） | 独立 |
+| N5 | 复用 `src/renderer/src/components/Preview.tsx`（面盘文件 + 已给 `allow-same-origin`，定位冲突） | 不复用 |
+
+---
+
+## 2. 约束
+
+| 编号 | 约束 | 出处 | 影响 |
+|---|---|---|---|
+| C1 | 主窗口 `frame-src 'self' pi-preview: mpipdf: data: blob:` | `src/renderer/index.html` 第 6 行 | 新 scheme 必须加白，否则 iframe 被拦 |
+| C2 | 主窗口 `script-src` 无 `unsafe-eval` | 同上 | 面板内不得依赖 `eval` / `new Function` / 动态 `import()`，除非 P-1 结论允许 |
+| C3 | 主题变量只在 `src/renderer/src/styles.css` 的 `:root` 与 `:root[data-theme="dark"]` 定义 | `styles.css` | P1 注入时从 `getComputedStyle(documentElement)` 采集 |
+| C4 | 主题切换入口是 `document.documentElement.dataset.theme` | `src/renderer/src/App.tsx:63` | P1 监听该属性变化 |
+| C5 | 自定义协议需 `registerSchemesAsPrivileged` + ready 后 `protocol.handle` | `src/main/html-preview-protocol.ts` 第 291、358 行 | 照抄该文件的双段式注册 |
+| C6 | 所有 `postMessage` 接收端校验 `event.source === frame.contentWindow` | `src/renderer/src/components/Preview.tsx:828` | 防宿主其它窗口伪造 |
+| C7 | `.md` 已在 i18n 的 `PROTECTED_TEXT_SELECTOR` 内 | `src/renderer/src/lib/i18n.ts:774` | 面板内容不受语言桥影响 |
+
+---
+
+## 3. 候选对比
+
+| 维度 | A：`srcdoc` 内联 | **B：`mpiwidget:` + postMessage（选）** | C：复用 `Preview.tsx` + 落临时文件 |
+|---|---|---|---|
+| 主窗口 CSP 依赖 | 需加 `unsafe-eval`（**实测：`srcdoc` 严格继承宿主 `script-src`**） | **只需加白 `frame-src`**（实测无继承） | 只需现有 `pi-preview:` |
+| 面板内脚本能力 | 受主窗口 `script-src` 限制（实测被拒） | **骨架自带 CSP + CDN 白名单（实测生效）** | 受协议返回内容控制 |
+| 流式不重建 iframe | 可行 | **可行** | 不可行：内容变化即重写文件 + 重载 |
+| 与宿主隔离 | 好（opaque origin） | **好（opaque origin）** | 差（`allow-same-origin`） |
+| 单面板开销 | 0 | **1 个 Map 条目 + token** | 1 个磁盘文件 + 清理逻辑 |
+| 落盘副作用 | 无 | **无** | 有：回放历史累积临时文件 |
+
+不选 A 的实测依据：同一份带 `<meta CSP script-src 'unsafe-eval'>` 的文档，在 `srcdoc` 与 `blob:` 两种形态下 `new Function` 都被拒（`EvalError: Refused to evaluate a string as JavaScript`），而在 `mpiwidgetdemo:` 协议下正常返回。自带 CSP 无法放宽继承来的 `script-src`。
+不选 C 的理由：见 N5 与「隔离」行。
+
+---
+
+## 4. 关键设计
+
+### 4.1 围栏语法与解析
+
+| 围栏标记 | 内容格式 | 行为 |
+|---|---|---|
+| ```` ```widget ```` | 裸 HTML | 直接渲染 |
+| ```` ```show-widget ```` / ```` ```show_widget ```` | JSON `{title, widget_code, loading_messages[]}` | 取 `widget_code`；`title` 作面板标题 |
+
+解析放在 `src/renderer/src/lib/widget-fence.ts`（纯函数，可被 node 直接 import 做断言）：
+
+| 函数 | 职责 |
+|---|---|
+| `hasWidgetFence(text)` | 快速判定，无围栏文本不进拆分逻辑 |
+| `splitWidgetSegments(text)` | 已定稿消息 → `[{type:"text"|"widget", …}]` |
+| `extractStreamingWidget(text)` | 流式中 → 已完成段 + 当前未闭合段 |
+| `trimUnclosedScriptBlock(html)` | 未闭合时截到最后一个 `<script` 之前 |
+
+流式容错：`widget_code` 未闭合时，用 `"widget_code"` 定位后取到下一个未转义引号；取不到就取到文本末尾并把 `\n` / `\t` / `\"` 反转义。
+
+### 4.2 文件清单
+
+| 文件 | 动作 | 估行数 |
+|---|---|---|
+| `src/renderer/src/lib/widget-fence.ts` | **已实现**：围栏解析纯函数 | 210 |
+| `src/renderer/src/components/WidgetPanel.tsx` | **已实现**：iframe 宿主 + 消息桥 + 高度状态 + 预览栏出口 | 390 |
+| `src/main/widget-protocol.ts` | **已实现**：scheme 注册 + 骨架文档 + token 生命周期 | 400 |
+| `src/main/widget-snapshot.ts` | **已实现**（实施期新增）：预览栏落盘 + 总量淘汰 | 100 |
+| `scripts/test-widget-sandbox.cjs` | **已完成**：沙箱 CSP / postMessage 验收（15 条断言） | 175 |
+| `scripts/test-widget-fence.mjs` | **已实现**：围栏解析断言（12 条） | 160 |
+| `scripts/test-widget-panel.cjs` | **已实现**（实施期新增）：协议 + 骨架端到端验收（6 条） | 330 |
+| `src/renderer/src/lib/markdown.tsx` | 改：`MD_COMPONENTS.code` 加 `language-widget` 分支 | +12 |
+| `src/renderer/index.html` | 改：`frame-src` 加 `mpiwidget:` | 1 行 |
+| `src/main/index.ts` | 改：ready 后注册协议 | +2 |
+| `src/main/ipc.ts` | 改：新增 `widget:create-url` channel | +12 |
+| `src/renderer/src/styles.css` | 改：`.widget-panel*` 亮暗两套 | +50 |
+| `src/renderer/src/lib/i18n.ts` | 改：`widget.*` 文案对 | +10 |
+| `docs/UI-SPEC.md` | 改：§2 新增 WidgetPanel 状态矩阵 | +30 |
+
+### 4.3 沙箱骨架与 CSP
+
+骨架是主进程返回的固定字符串（与 `HTML_ANNOTATION_BRIDGE` 同风格：模板字符串内联脚本）。
+
+```html
+<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';
+  script-src 'unsafe-inline' 'unsafe-eval' blob: https://cdn.jsdelivr.net https://unpkg.com https://esm.sh;
+  style-src 'unsafe-inline'; img-src data: blob:; font-src https://cdn.jsdelivr.net https://unpkg.com;
+  connect-src https://cdn.jsdelivr.net https://unpkg.com https://esm.sh;
+  base-uri 'none'; form-action 'none'; frame-src 'none'">
+<style>*,*::before,*::after{box-sizing:border-box}html,body{margin:0;height:auto;overflow:visible}</style>
+</head><body><div id="root"></div><script>/* 骨架脚本 */</script></body></html>
+```
+
+| 关键点 | 取值 | 说明 |
+|---|---|---|
+| `script-src` | `'unsafe-inline' 'unsafe-eval' blob:` | 内联脚本 + 图表库的 `new Function`；`.js` 走 blob |
+| 外网资源 | 只放行 3 个 CDN 的 `https:` | 面板内不能请求任意域名 |
+| `form-action` / `base-uri` | `'none'` | 禁表单外发与 `<base>` 劫持 |
+| `frame-src` | `'none'` | 面板内不能再嵌 iframe（P0 不支持「网页预览」类需求） |
+
+iframe 标签（`src/renderer/src/components/WidgetPanel.tsx`）：
+
+```tsx
+<iframe ref={frameRef} src={url} title="widget"
+  sandbox="allow-scripts allow-forms allow-modals allow-downloads"
+  referrerPolicy="no-referrer"
+  style={{ width: "100%", height, border: 0, display: "block" }} />
+```
+
+**故意不给** `allow-same-origin`、`allow-popups`、`allow-pointer-lock`。
+
+### 4.4 消息协议
+
+| 方向 | type | payload | 触发 |
+|---|---|---|---|
+| 宿主 → 面板 | `widget:host-ready` | — | `onLoad` 起每 250ms 一次，收到 `ready` 停止；60s 上限（防丢首包） |
+| 宿主 → 面板 | `widget:update` | `{html}` | 流式帧；**不**执行 `<script>` |
+| 宿主 → 面板 | `widget:finalize` | `{html}` | 定稿帧；清空重建 + 按序执行 `<script>` |
+| 面板 → 宿主 | `widget:ready` | — | 骨架装载完成 |
+| 面板 → 宿主 | `widget:resize` | `{height}` | `ResizeObserver` + `rAF` 节流 |
+| 面板 → 宿主 | `widget:error` | `{phase, message, detail}` | 渲染或脚本异常 |
+
+接收端统一校验 `event.source`（C6）。定稿帧先释放旧图表实例（模型常用 ECharts：先清 canvas 再重跑脚本，否则同一容器二次 `init` 会爆栈）。
+
+### 4.5 高度协议
+
+| 规则 | 取值 | 理由 |
+|---|---|---|
+| 夹取区间 | `[20, 2000]` px | 低于 20 说明未渲染；高于 2000 由外层滚动 |
+| 缩小 | 立即接受 | 内容变少必须马上收 |
+| 抖动抑制 | 单次增长 ≤2px 且距上次接受 <300ms，连续 6 次则丢弃 | 拦 CSS 动画（骨架脉冲）导致的无限增高 |
+| 初值 | 320px | 未收到 `resize` 前的占位高度 |
+| 节流 | `ResizeObserver` 回调里合并到一次 `requestAnimationFrame` | 避免同帧多次 `postMessage` |
+
+容器结构：`.widget-panel`（边框圆角）→ `.widget-panel-head`（标题 + 查看代码 / 复制代码 / 收起）→ `.widget-panel-body`（iframe）→ `.widget-panel-error`（三要素条）。
+
+### 4.6 主进程协议与生命周期
+
+```ts
+const SCHEME = "mpiwidget";
+const MAX_SESSIONS = 32;
+const sessions = new Map<string, { createdAt: number }>();   // token → 会话
+
+export function registerWidgetScheme(): void { /* registerSchemesAsPrivileged */ }
+export function createWidgetUrl(): string {
+  prune();                                    // 超过上限淘汰最旧
+  const token = randomUUID();
+  sessions.set(token, { createdAt: Date.now() });
+  return `${SCHEME}://${token}/sandbox.html`;
+}
+export function registerWidgetProtocol(): void {
+  protocol.handle(SCHEME, (req) => {
+    const token = new URL(req.url).hostname;
+    if (!sessions.has(token)) return new Response("expired", { status: 404 });
+    if (new URL(req.url).pathname !== "/sandbox.html") return new Response("not found", { status: 404 });
+    return new Response(SANDBOX_DOC, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+  });
+}
+```
+
+| 规则 | 说明 |
+|---|---|
+| 不复用 `pi-preview:` | 后者按路径映射磁盘文件，其越界检查对无文件场景无意义 |
+| 只认 `/sandbox.html` | 其余路径 404，避免变成通用资源服务 |
+| token 不立即删 | 历史消息回放需重新挂载；靠 `MAX_SESSIONS` 淘汰。淘汰后表现为「面板已过期 + 重新加载」 |
+| URL 失效恢复 | 挂载时无可用 token → 调 `window.pi.app.createWidgetUrl()` 现取 |
+
+### 4.7 状态与失败路径
+
+| 状态 | 触发 | UI |
+|---|---|---|
+| loading | 未 `ready`，或流式且无内容 | 骨架条 + 「正在生成面板…」 |
+| streaming | 收到 `widget:update` | 正常渲染 + 顶部细进度条；不显示错误 |
+| ready | `finalize` 后首次 `resize` | 无额外 UI |
+| error | `widget:error`，或 60s 无 `ready` | 阶段（`render`/`script`/`bootstrap`）+ 消息 + 「复制详情」+ 「重新加载」 |
+| code | 点「查看代码」 | iframe 隐藏，`<pre>` 纯文本渲染（不二次走 markdown） |
+| expired | 协议返回 404 | 「面板已过期」+「重新加载」（换新 token 重挂载） |
+
+### 4.8 样式合规
+
+**颜色只用已存在的变量**（`src/renderer/src/styles.css` 的 `:root` 实测存在）：
+
+| 用途 | 变量 |
+|---|---|
+| 面板底 / 边框 / 分隔线 | `--surface`、`--border`、`--hairline` |
+| 标题 / 次级文字 | `--text`、`--text-dim` |
+| 头部按钮 hover 底 | `--overlay-2`；按下 `--overlay-3` |
+| 错误态 | `--danger`、`--danger-border`、`--danger-soft` |
+
+**字号写裸 px，但取值必须落在档位内；圆角用现有变量**：
+
+| 用途 | 取值 | 来源 |
+|---|---|---|
+| 面板标题 / 按钮文字 | `12px` / `11px` | `typography.scale` 的 12 / 11 档 |
+| 面板圆角 | `var(--radius-md)`（=10px） | `styles.css` 已定义 |
+| 按钮圆角 | `var(--radius-sm)`（=8px） | `styles.css` 已定义 |
+
+字号特殊：`docs/DESIGN-TOKENS.md` 的 `typography.scale` 声明了 `--fs-10` … `--fs-22` 七个 token，但 `styles.css` 的 `:root` **没有**同名声明（现有代码全部写裸 px）。本方案按现有做法写裸 px 并守住档位；字号变量化属全局改造，不属本方案范围。
+
+**未知项**：`docs/DESIGN-TOKENS.md` 的 `layout` 段列了 `--sidebar-w` / `--preview-w` / `--titlebar-h`，但 `styles.css` 的 `:root` 里 grep 不到同名声明，来源待查。本方案不依赖这三个变量。
+
+暗色同批写 `:root[data-theme="dark"] .widget-panel { … }`，不假设自动继承（`strict.forbidden` 的 `dark-theme-missing`）。
+
+**状态矩阵登记**（`strict.required` 的 `state-matrix`）：实施 S7 时同步在 `docs/UI-SPEC.md` §2 新增「§2.5 实例：对话内 HTML 面板（`components/WidgetPanel.tsx`）」，逐行填 default / hover / focus-visible / active / disabled / loading 六态，表格按 §2.2 的 ✅ / ❌ 判定格式写。
+
+### 4.9 文案（`src/renderer/src/lib/i18n.ts` 精确对）
+
+| key | zh | en |
+|---|---|---|
+| `widget.viewCode` / `widget.copyCode` | 查看代码 / 复制代码 | View code / Copy code |
+| `widget.collapse` | 收起面板 | Collapse panel |
+| `widget.loading` | 正在生成面板… | Building panel… |
+| `widget.error.title` | 面板渲染失败 | Panel failed to render |
+| `widget.error.retry` / `widget.expired` | 重新加载 / 面板已过期 | Reload / Panel expired |
+
+界面不出现「iframe」「sandbox」「postMessage」（按 `ui-copy` 规则）。
+
+---
+
+## 5. 风险与回滚
+
+### 5.1 不可逆项
+
+| 编号 | 动作 | 说明 | 回滚 |
+|---|---|---|---|
+| Q1 | 改 `src/renderer/index.html` 的 `frame-src` | 纯增量加白 | 回退该行 |
+| Q2 | 新增 scheme 注册 | 无持久化副作用 | 删 `registerWidgetProtocol` 调用 |
+| Q3 | 面板内 `'unsafe-eval'` | 只作用于面板文档；若 P-1 结论相反则方案作废 | 随 Q1/Q2 一并回滚 |
+| Q4 | 历史回放行为改变 | 既有 `.jsonl` 里已存 ```` ```widget ```` 的消息会开始渲染面板 | 加 `config.messageWidgets: boolean`（默认 true），置 false 即回到代码块形态 |
+
+### 5.2 回滚步骤
+
+```bash
+cd <repo>
+git revert <本方案对应 commit>
+npm run typecheck   # 期望：无输出
+npm run dev         # 期望：已存围栏消息回到代码块形态
+```
+
+---
+
+## 6. 实施步骤（P0）
+
+- [ ] **S1** 写 `scripts/test-widget-fence.mjs` + `src/renderer/src/lib/widget-fence.ts`，跑通 5 条断言（裸 HTML / JSON / 别名 / 未闭合截断 / 无围栏原样返回）
+- [ ] **S2** 写 `src/main/widget-protocol.ts`；`registerWidgetScheme()` 与 `registerHtmlPreviewScheme()` 同批（`app.whenReady` 之前），`registerWidgetProtocol()` 放 ready 段
+- [ ] **S3** preload 暴露 `createWidgetUrl` → main 侧 `widget:create-url`，返回 `{ url }`
+- [ ] **S4** `src/renderer/index.html` 的 `frame-src` 加 `mpiwidget:`
+- [ ] **S5** 写 `src/renderer/src/components/WidgetPanel.tsx`：iframe + 握手 + 高度夹取/抖动抑制 + 三按钮 + 六态
+- [ ] **S6** `src/renderer/src/lib/markdown.tsx` 的 `code` 分支加 `language-widget`（非流式走 `splitWidgetSegments`，流式走 `extractStreamingWidget`）。`src/renderer/src/components/Chat.tsx:2708` 已有 `noCache={streaming}`，无需改
+- [ ] **S7** `src/renderer/src/styles.css` 补 `.widget-panel*` 亮暗两套；`i18n.ts` 补 §4.9 文案；`docs/UI-SPEC.md` §2 补状态矩阵（§4.8 末段）
+- [ ] **S8** `bash scripts/restart-dev.sh`（改主进程 / preload 必须重启，`Ctrl+R` 不算），按 §7.3 人工验收
+
+---
+
+## 7. 验证口径
+
+### 7.1 前置实测（已完成，2026-12-01）
+
+脚本：`scripts/test-widget-sandbox.cjs`（Electron 33.4.11，隐藏窗口，15 条断言）。
+
+```bash
+cd <repo>
+node_modules/electron/dist/electron.exe scripts/test-widget-sandbox.cjs
+# 期望末行：ALL CHECKS PASSED，退出码 0
+```
+
+| 编号 | 待验 | 结论 | 对方案的影响 |
+|---|---|---|---|
+| P-1 | 自定义协议 iframe 是否继承宿主 CSP | **不继承**：`new Function` 正常返回；`srcdoc`/`blob:` 则被拒 | 方案 B 成立，无需动主窗口 CSP |
+| P-2 | 无 `allow-same-origin` 时双向 postMessage | **可用**，三形态均 `ok` | 消息协议与 G4 隔离不冲突 |
+| P-4 | 骨架自带 `<meta CSP>` 是否生效 | **生效**（探针图片被 `img-src` 拦下） | §4.3 的 CSP 是真防护 |
+
+仍未定的 P-3（高度协议抖动阈值）属于观感，不阻塞开工，在 S5 落地时用真实面板复测。
+
+### 7.2 命令
+
+```bash
+cd <repo>
+npm run typecheck                                   # 期望：无输出
+node_modules/electron/dist/electron.exe scripts/test-widget-sandbox.cjs   # 期望：ALL CHECKS PASSED
+node --experimental-strip-types scripts/test-widget-fence.mjs   # 期望：退出码 0
+npm test -- markdown slugs widget                   # 期望：三套件全过
+bash scripts/restart-dev.sh                         # 期望：构建成功 + 新实例启动
+```
+
+### 7.3 人工验收
+
+| 编号 | 动作 | 期望 |
+|---|---|---|
+| A1 | 发含 ```` ```widget ```` + 输入框 + 按钮的消息 | 气泡内出现面板，点击改变状态 |
+| A2 | 面板内输入字符，触发同一消息继续流式 | 输入值不丢、不闪白、不出现第二个 iframe |
+| A3 | 内容高度 100px → 1500px | 无内层纵向滚动条，外层滚动 |
+| A4 | 面板内访问 `document.cookie` / `parent.document` | 前者为空，后者抛跨域错误 |
+| A5 | 模型代码写 `while(true){}` | 面板卡死但主界面可用；60s 后显示错误条 + 重新加载 |
+| A6 | 切会话再切回 | 面板重新挂载并正常渲染 |
+| A7 | 点「查看代码」 | 纯文本代码，不被 markdown 二次解析 |
+| A8 | 切暗色主题 | 底色 / 边框跟随，无白块残留 |
+
+---
+
+## 8. 证据说明
+
+### 已核实（读过代码 / 读过规范条目）
+
+| 事实 | 出处 |
+|---|---|
+| 主窗口 `frame-src 'self' pi-preview: mpipdf: data: blob:`，`script-src` 无 `unsafe-eval` | `src/renderer/index.html` 第 6 行 |
+| 自定义 scheme 的双段注册范式 | `src/main/html-preview-protocol.ts` 第 291、358 行 |
+| 现有 HTML 预览加了 `allow-same-origin`，并用 `event.source` 校验 | `src/renderer/src/components/Preview.tsx` 第 913、828 行 |
+| 块级组件分派点与 mermaid 特例的位置 | `src/renderer/src/lib/markdown.tsx` 第 372-381 行 |
+| 流式消息已带 `noCache` | `src/renderer/src/components/Chat.tsx:2708` |
+| 主题入口是 `dataset.theme` | `src/renderer/src/App.tsx:63` |
+| `srcdoc` 的 policy container 从父文档继承；`csp` 属性无法关闭继承 | WHATWG HTML issue #4926、w3c/webappsec-csp issue #700 |
+| WorkBuddy 的 `srcdoc` 路径只给 `allow-scripts`，骨架允许 `unsafe-eval` 与 `blob:` | 解包 `WorkBuddy/versions/5.12.2/resources/app.asar` 后 `renderer/assets/src-BBqD5zHg.js`、`renderer/assets/preview-reV_QQ0E.js` |
+| **自定义协议的文档不继承宿主 CSP**（`new Function` 可跑） | `scripts/test-widget-sandbox.cjs` 断言 A1 → `eval":"ok:2"` |
+| **`srcdoc` 与 `blob:` 的文档继承宿主 `script-src`**（`new Function` 被拒） | 同上，断言 A2 / A2b → `EvalError` |
+| **自带 `<meta CSP>` 在三种形态下均生效** | 同上，断言 A4 → `selfCsp:"enforced"`（探针图片被 `img-src` 拦下） |
+| **无 `allow-same-origin` 时双向 postMessage 可用，且三形态都是 opaque origin** | 同上，断言 A3 / A5 |
+
+### 未核实（推断，未执行验证）
+
+| 推断 | 依据 | 影响 |
+|---|---|---|
+| 抖动阈值（2px / 300ms / 6 次）够用 | 参照 WorkBuddy 实测常量，未在本仓复测 | 只影响观感；在 S5 落地时复测（P-3） |
+| `DESIGN-TOKENS.md` 的 `typography.scale` 里的 `--fs-*` 未在 CSS 定义 | 该段只声明档位与 token 名，`styles.css` 全量 grep 无 `--fs-` 声明 | 本方案写裸 px 守档位 |
+| `DESIGN-TOKENS.md` 的 `layout` 段（`--sidebar-w` 等）取值 | 该段只给名称与注释值，`styles.css` 的 `:root` 无同名声明 | 本方案不依赖，不影响实施 |
+
+### 待确认
+
+| 编号 | 缺什么 | 谁能提供 | 影响 |
+|---|---|---|---|
+| P-4 | 是否允许面板发外网请求（`connect-src` 白名单范围） | 产品决策 | §4.3 |
+| P-5 | 手机端是否同版支持（决定要不要同步改 `markdown-lite.ts`） | 产品决策 | N4 |
+
+### 自查说明
+
+`doc-spec` §10 的第 2 条（盘符正则）会命中本文件 §4.3 的 `https://` 与 §4.6 的 `mpiwidget://`，属正则误报；已人工确认无本机绝对路径。
+
+---
+
+## 变更记录
+
+| 日期 | 版本 | 改动 | 影响面 |
+|---|---|---|---|
+| 2026-12-01 | 0.1 | 首版：P0 范围、方案 B 选型、消息与高度协议、验收清单 | 新增文档，未改代码 |
+| 2026-12-01 | 0.2 | P-1/P-2/P-4 实测完成（`scripts/test-widget-sandbox.cjs`，15 条断言全过）：自定义协议不继承宿主 CSP，`srcdoc`/`blob:` 继承；方案 B 选型由「推断」升为「实测」 | §结论、§3、§7.1、§8 |
+
+---
+
+## 9. 实施记录（2026-12-01）
+
+### 9.1 与本文的差异
+
+| 项 | 方案原文 | 实际实现 | 原因 |
+|---|---|---|---|
+| 高度上限 | 完整展开，夹取 2000px | **默认裁到单屏**（窗口高 55%、上限 720px），可展开 | 验收时 1600px 面板占满两屏，后文被顶出视野；内部滚动优于长滚动页 |
+| iframe 高度 vs 容器高度 | 未区分 | **iframe 永远完整高度，只裁容器** | 两者同时裁会出现内外双层滚动条 |
+| `widget:resize` 抖动抑制 | 已有 | 保留（2px / 300ms / 6 次） | 实测未出现抖动，阈值未调 |
+| morph 属性回写 | 未提 | `value` / `checked` 在元素为 `activeElement` 时**跳过** | 否则流式每帧都会冲掉用户正在输入的内容 |
+| 预览栏出口 | 原设计只在气泡内 | **新增「预览栏」按钮**（`widget-snapshot.ts` + `openPreview`） | 气泡会被后续消息刷走，复杂面板需要固定位置 |
+| 裁剪提示 | 设计为贴底胶囊条 | **删除**（只留头部「展开」） | 文案口语化且遮挡内容；功能不丢 |
+
+### 9.2 验收结果
+
+自动化（全部通过）：
+
+```bash
+npm run typecheck                                                  # 无输出
+npm test -- widget                                                 # 12 断言
+node_modules/electron/dist/electron.exe scripts/test-widget-sandbox.cjs   # 15 断言
+node_modules/electron/dist/electron.exe scripts/test-widget-panel.cjs     # 6 断言
+```
+
+人工（A1–A8 + 回归 + 两次复杂面板）：
+
+| 项 | 结果 |
+|---|---|
+| A1 基础面板可交互（脚本执行） | 通过 |
+| A2 流式不丢状态 | 通过（输入值与计数保活） |
+| A3 高度自适应 | 通过 |
+| A5 错误路径 | 通过（阶段标记 + 三要素 + 技术细节） |
+| A6 切会话再切回 | 通过 |
+| A7 查看代码不二次解析 | 通过 |
+| A8 暗色主题 | 通过 |
+| 回归：`widgets` 复数不是别名 | 通过（仍是代码块） |
+| 复杂面板（表格 + SVG + canvas + 多输入联动） | 气泡与预览栏均正常 |
+
+### 9.3 仍未做（P1 及以后）
+
+见 §1.2 的非目标：主题 token 注入、`window.sendPrompt` 回填输入框、本地图片转 dataURL、导出 PNG、手机端 PWA 同版支持。
+
+### 9.4 已知边界
+
+| 边界 | 说明 |
+|---|---|
+| 用户消息里的围栏不渲染 | 用户输入一律纯文本，不执行脚本（`Chat.tsx` 的 `MarkedText` 路径） |
+| 面板不能发外网请求 | 骨架 CSP 的 `connect-src 'none'`（P-4 未决策，先按最严） |
+| 面板内不能嵌 iframe、不能开弹窗 | 骨架 CSP `frame-src 'none'` + sandbox 无 `allow-popups` |
+| 面板内链接点击被拦截 | 沙箱里没有历史栈，导航即白屏，统一 `preventDefault` |
+| 预览栏副本是快照 | 在预览栏里的改动（如改了输入框）不会回写气泡；两者是两份独立实例 |
+| 快照目录 16MB 上限 | 超出按 mtime 从旧到新删；删了只影响预览栏那个标签页 |
+| 并发面板上限 64 | 超出淘汰最旧 token，表现为「面板已过期」+ 重新加载 |
+
+---
+
+<!-- 维护：改高度策略或消息协议时，同步更新本文 §4.4 / §4.5 与 §9.1 的差异表。 -->

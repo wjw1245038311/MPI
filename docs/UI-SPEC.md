@@ -229,6 +229,44 @@
 仍然不知道「改了没生效」该怎么处理；自动重启把这条正确路径做成默认。代价是保存会
 重建服务（几秒内状态为 starting），对 devmail 这类无状态服务无感。
 
+### 2.5 实例：对话内 HTML 面板（`components/WidgetPanel.tsx`）
+
+> 方案见 `docs/MESSAGE-WIDGET-PLAN.md`。这个组件的特殊之处：它的「内容」是模型现场写的
+> HTML，在沙箱 iframe 里跑；宿主能观测到的只有握手、高度与错误上报
+> （`scripts/test-widget-sandbox.cjs` 验证了这三条通道在无 `allow-same-origin` 下可用）。
+> 因此状态实现的重点不是样式，而是**把不可观测的内部行为映射成可观测的外部状态**。
+
+#### 面板外壳（`.widget-panel`）
+
+| 状态 | 触发 | 实现 | 判定 | 备注 |
+|---|---|---|---|---|
+| default | 已 `finalize` 且拿到高度 | 标题 + 三按钮 + iframe 按上报高度铺开 | ✅ | 高度夹取 20–2000px |
+| **loading** | 已取 URL，未收到 `widget:ready` | 骨架占位（spinner + 「正在生成面板…」），iframe 仍在握手 | ✅ | 覆盖在 iframe 上，不卸载它 |
+| **streaming** | `Markdown` 的 `noCache` 为真 | 头部细进度条（纯 CSS 动画，不占布局高度）；走 `widget:update` 帧 | ✅ | 流式期间的语法错误**不**报错 |
+| **error** | `widget:error` 或 60s 未 ready | 错误条三要素（阶段 / 消息 / 为什么+怎么办）+ 「重新加载」 | ✅ | `detail` 折叠在「技术细节」里 |
+| **code** | 点「代码」 | iframe 隐藏（保留实例），`<pre>` 纯文本渲染 `widget_code` | ✅ | 不二次过 markdown，避免脚本被重解析 |
+| collapsed | 点收起（箭头或 ×） | 只留头部；iframe 高度归 0 但**不重新挂载** | ✅ | 不销毁是因为重挂会丢面板内状态 |
+| hover | 鼠标进入任一按钮 | `--overlay-2` 底 | ✅ | — |
+| focus-visible | Tab 聚焦 | `--ring-accent` 3px 外环 | ✅ | 四个按钮均可键盘操作 |
+| active | 按下 | 按下态用 `--overlay-3` | ✅ | — |
+| disabled | — | 本组件无禁用态；「重新加载」只在 error 时渲染 | — | 少一个空置按钮胜过多一个灰按钮 |
+| **expired** | 协议返回 404（token 被淘汰） | 复用 error 条，文案指向「重新加载」（会取新 token） | ✅ | 64 个并发面板才会触发 |
+
+#### 「查看代码」按钮（`.widget-panel-btn`）
+
+| 状态 | 触发 | 实现 | 判定 |
+|---|---|---|---|
+| default | — | `Terminal` 图标 + 「代码」 | ✅ |
+| pressed | 当前在代码视图 | `aria-pressed="true"` + `--accent-soft` 底 + `--accent` 字，文案变「面板」 | ✅ |
+| hover / focus-visible | 同上表 | 同上表 | ✅ |
+
+#### 为什么错误条必须给「阶段」
+
+面板空白时，用户与开发者面对的信息量都是零。`phase` 把失败点缩到三个：
+`bootstrap`（骨架都没起来 → 协议 / 握手问题）、`render`（HTML 不合法 → 模型输出问题）、
+`script`（脚本抛错 → 模型代码问题）。这三种对应完全不同的下一步（重载 / 重新生成 / 改代码），
+不明细分就只能统一写「出错了」，用户无从下手。
+
 ---
 
 ## 3. 防错与可逆（危险操作专用）
