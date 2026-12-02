@@ -387,6 +387,7 @@ bash scripts/restart-dev.sh                         # 期望：构建成功 + �
 | 2026-12-01 | 0.2 | P-1/P-2/P-4 实测完成（`scripts/test-widget-sandbox.cjs`，15 条断言全过）：自定义协议不继承宿主 CSP，`srcdoc`/`blob:` 继承；方案 B 选型由「推断」升为「实测」 | §结论、§3、§7.1、§8 |
 | 2026-12-01 | 0.3 | P0 实施完成并验收；P1（主题注入 + sendPrompt 回填 + openLink）落地，新增 `lib/widget-theme.ts` 与 `scripts/test-widget-p1.cjs`（7 条断言） | §9、§4.4 |
 | 2026-12-01 | 0.4 | P2 落地：本地图片兜底、导出 PNG、另存 HTML；头部按钮收进「更多」菜单。新增 `main/widget-files.ts` 与 `scripts/test-widget-p2.cjs`（8 条断言） | §9.3、§9.6 |
+| 2026-12-01 | 0.5 | 修：预览栏里图片全 404（`pi-preview:` 只认文件所在目录为资源根）。协议加「额外资源根」，新增 `scripts/test-preview-roots.cjs`（5 条断言，含反向断言） | §9.7 |
 
 ---
 
@@ -471,6 +472,19 @@ node_modules/electron/dist/electron.exe scripts/test-widget-panel.cjs     # 6 �
 | 本地图片只能读项目根内的文件 | 面板是不可信内容，不限定目录等于给它整盘读取权 |
 | 导出的 PNG 宽度 = 当前面板宽度 | 截图反映「你现在看到的布局」，不重排；窄窗口里导出也窄 |
 | 并发面板上限 64 | 超出淘汰最旧 token，表现为「面板已过期」+ 重新加载 |
+
+
+### 9.7 缺陷记录：预览栏里图片 404（2026-12-01）
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 面板在气泡里图片正常；点「预览栏」后同一份内容全是占位框 |
+| 成因 | 快照落在 `<userData>/widget-snapshots/`，而 `pi-preview:` 用 `dirname(文件)` 当唯一资源根。面板里的 `resources/icon.png` 是相对**项目目录**写的，在快照目录下必然 404 |
+| 为什么气泡里没事 | 气泡走沙箱内联（HTML 字符串直接推给 iframe），不经过磁盘，也不解析相对路径；图片是宿主读盘转 dataURL 补进去的 |
+| 修法 | `PreviewSession` 加 `extraRoots`；handler 依次在主根与额外根里找，**每个根各自做 `inside()` 越界检查**。`app:readPreview` 把传入的 `projectRoot` 同时当主根候选与额外根 |
+| 关键约束 | 额外根不能变成逃逸通道 —— 测试断言 A3（`../secret.txt` → 404）专门守这条 |
+| 回归测试 | `scripts/test-preview-roots.cjs`，其中 **B1 是反向断言**：不传额外根时 `resources/icon.png` 必须 404，明确复现修复前行为 |
+| 踩坑 | 在 `data:` 页面里 `fetch` 自定义协议会让 Chromium network service 崩溃（`exit_code=143`）；测试必须让窗口真正导航到目标页再取资源 |
 
 ---
 

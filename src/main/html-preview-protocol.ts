@@ -8,6 +8,8 @@ const MAX_SESSIONS = 64;
 
 type PreviewSession = {
   root: string;
+  /** 额外的资源根：按顺序在这些目录里查找相对路径（用于「面板快照 + 项目目录」这种跨目录组合）。 */
+  extraRoots: string[];
   createdAt: number;
 };
 
@@ -333,7 +335,11 @@ function injectHtmlAnnotationBridge(body: string): string {
     : `${body}${HTML_ANNOTATION_BRIDGE}`;
 }
 
-export function createHtmlPreviewUrl(absPath: string, requestedRoot?: string): string {
+export function createHtmlPreviewUrl(
+  absPath: string,
+  requestedRoot?: string,
+  extraRoots?: string[],
+): string {
   const file = realpathSync(absPath);
   if (!statSync(file).isFile() || ![".html", ".htm"].includes(extname(file).toLowerCase())) {
     throw new Error("HTML preview requires an .html or .htm file");
@@ -345,9 +351,24 @@ export function createHtmlPreviewUrl(absPath: string, requestedRoot?: string): s
     if (statSync(candidate).isDirectory() && inside(candidate, file)) root = candidate;
   }
 
+  // 额外根：用于「快照文件在工作目录、资源在项目目录」这种组合（对话内面板 → 预览栏）。
+  // 只接受真实存在的目录，且不重复主根。
+  const extras: string[] = [];
+  for (const candidate of extraRoots || []) {
+    if (!candidate || !existsSync(candidate)) continue;
+    try {
+      const real = realpathSync(candidate);
+      if (!statSync(real).isDirectory()) continue;
+      if (real === root || extras.includes(real)) continue;
+      extras.push(real);
+    } catch {
+      /* 忽略无效目录 */
+    }
+  }
+
   pruneSessions();
   const token = randomUUID();
-  sessions.set(token, { root, createdAt: Date.now() });
+  sessions.set(token, { root, extraRoots: extras, createdAt: Date.now() });
   const rel = relative(root, file)
     .split(sep)
     .map((part) => encodeURIComponent(part))
@@ -364,12 +385,20 @@ export function registerHtmlPreviewProtocol(): void {
       if (!session) return response(404, "Preview session expired");
 
       const rel = decodeURIComponent(url.pathname).replace(/^\/+/, "").replace(/\//g, sep);
-      let target = resolve(session.root, rel);
-      if (existsSync(target) && statSync(target).isDirectory()) target = resolve(target, "index.html");
-      if (!existsSync(target)) return response(404, "Preview resource not found");
-
-      const realTarget = realpathSync(target);
-      if (!inside(session.root, realTarget)) return response(403, "Resource is outside the preview project");
+      // 依次在主根与额外根里找。首个命中且未越界的才算数 ——
+      // 「找不到」不能直接 404，否则面板快照里的相对路径永远解析不到项目目录。
+      const bases = [session.root, ...(session.extraRoots || [])];
+      let realTarget: string | null = null;
+      for (const base of bases) {
+        let target = resolve(base, rel);
+        if (existsSync(target) && statSync(target).isDirectory()) target = resolve(target, "index.html");
+        if (!existsSync(target)) continue;
+        const real = realpathSync(target);
+        if (!inside(base, real)) continue; // 该根下越界：换下一个根
+        realTarget = real;
+        break;
+      }
+      if (!realTarget) return response(404, "Preview resource not found");
       const type = MIME_TYPES[extname(realTarget).toLowerCase()];
       if (!type) return response(415, "Resource type is not available in HTML preview");
 

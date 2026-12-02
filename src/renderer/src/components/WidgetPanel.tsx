@@ -327,7 +327,10 @@ export function WidgetPanel({
         );
         return;
       }
-      await useStore.getState().openPreview(res.path, undefined);
+      // 第二个参数是资源根：快照文件在工作目录，面板里的相对路径（resources/x.png）
+      // 要相对**项目目录**解析，所以把项目 cwd 传进去（协议侧把它当额外根）。
+      const root = useStore.getState().activeProjectCwd || undefined;
+      await useStore.getState().openPreview(res.path, root);
     } catch (err: any) {
       useStore.getState().pushToast("error", err?.message || String(err));
     } finally {

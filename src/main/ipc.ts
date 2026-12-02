@@ -7148,9 +7148,10 @@ function remoteSafeEventValue(value: unknown, depth = 0, maskPaths = true): unkn
   });
   ipcMain.handle("app:readPreview", (_e, absPath: string, projectRoot?: string) => {
     const payload = readPreview(absPath);
-    return payload.kind === "html"
-      ? { ...payload, previewUrl: createHtmlPreviewUrl(absPath, projectRoot) }
-      : payload;
+    if (payload.kind !== "html") return payload;
+    // projectRoot 有两种语义：① 文件就在它下面 → 它就是资源根（原有行为）；
+    // ② 文件在别处（如对话内面板的快照）→ 把它当额外资源根，让相对路径仍能解析到项目目录。
+    return { ...payload, previewUrl: createHtmlPreviewUrl(absPath, projectRoot, projectRoot ? [projectRoot] : undefined) };
   });
   ipcMain.handle("app:stageClipboardFile", (_e, args: { name?: string; mimeType?: string; data?: string }) => {
     return stageClipboardFile(args || {});

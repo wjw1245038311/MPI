@@ -191,7 +191,12 @@
     "test:update-cmd": "node --experimental-transform-types scripts/test-update-cmd.mjs",
     "test:account": "node --experimental-strip-types scripts/test-account-api.mjs",
     "test:account-desktop": "node --experimental-strip-types scripts/test-account-desktop.mjs",
-    "test:account-pwa": "node --experimental-strip-types scripts/test-account-pwa.mjs"
+    "test:account-pwa": "node --experimental-strip-types scripts/test-account-pwa.mjs",
+    "test:preview-roots": "npx esbuild src/main/html-preview-protocol.ts --bundle --platform=node --format=cjs --external:electron --outfile=tempfile/preview-roots-check/proto.cjs && electron scripts/test-preview-roots.cjs",
+    "test:widget-sandbox": "electron scripts/test-widget-sandbox.cjs",
+    "test:widget-panel": "electron scripts/test-widget-panel.cjs",
+    "test:widget-p1": "electron scripts/test-widget-p1.cjs",
+    "test:widget-p2": "electron scripts/test-widget-p2.cjs"
   },
   "dependencies": {
     "@larksuiteoapi/node-sdk": "^1.73.3",
