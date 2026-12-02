@@ -1,9 +1,9 @@
 # 对话内 HTML 面板（Widget）实施方案
 
-<!-- created=2026-12-01 · updated=2026-12-01 · 依据=WorkBuddy 5.12.2 app.asar 解包阅读 + 本仓实测 · 覆盖版本=MPI 0.17.1 · 状态=现行（P0 已实施并验收） -->
+<!-- created=2026-12-01 · updated=2026-12-01 · 依据=WorkBuddy 5.12.2 app.asar 解包阅读 + 本仓实测 · 覆盖版本=MPI 0.17.1 · 状态=现行（P0 / P1 / P2 已实施并验收） -->
 
 > 面向：维护这套功能的人或 agent。本文定 P0（围栏 + 沙箱 + 高度协议），P1 / P2 只列范围。
-> P0 已于 2026-12-01 实施并人工验收通过，实现与本文的差异见文末「实施记录」。
+> P0 / P1 / P2 已于 2026-12-01 实施并人工验收通过，实现与本文的差异见文末「实施记录」。
 > 对照对象是 WorkBuddy 对话里的「可操作 HTML 卡片」，机制细节见 §8。
 
 ---
@@ -386,6 +386,7 @@ bash scripts/restart-dev.sh                         # 期望：构建成功 + �
 | 2026-12-01 | 0.1 | 首版：P0 范围、方案 B 选型、消息与高度协议、验收清单 | 新增文档，未改代码 |
 | 2026-12-01 | 0.2 | P-1/P-2/P-4 实测完成（`scripts/test-widget-sandbox.cjs`，15 条断言全过）：自定义协议不继承宿主 CSP，`srcdoc`/`blob:` 继承；方案 B 选型由「推断」升为「实测」 | §结论、§3、§7.1、§8 |
 | 2026-12-01 | 0.3 | P0 实施完成并验收；P1（主题注入 + sendPrompt 回填 + openLink）落地，新增 `lib/widget-theme.ts` 与 `scripts/test-widget-p1.cjs`（7 条断言） | §9、§4.4 |
+| 2026-12-01 | 0.4 | P2 落地：本地图片兜底、导出 PNG、另存 HTML；头部按钮收进「更多」菜单。新增 `main/widget-files.ts` 与 `scripts/test-widget-p2.cjs`（8 条断言） | §9.3、§9.6 |
 
 ---
 
@@ -440,11 +441,24 @@ node_modules/electron/dist/electron.exe scripts/test-widget-panel.cjs     # 6 �
 验收：`node_modules/electron/dist/electron.exe scripts/test-widget-p1.cjs`（7 条断言）——
 别名映射、`var()` 实际生效、`sendPrompt` 到达且截断、`javascript:` 被拦、`https` 放行。
 
-### 9.4 仍未做（P2 及以后）
+### 9.4 P2 实施（2026-12-01，同日）
 
-见 §1.2 的非目标：本地图片转 dataURL 回填、导出 PNG、手机端 PWA 同版支持。
+| 能力 | 实现 | 边界 |
+|---|---|---|
+| 本地图片兜底 | 沙箱监听 `img/image` 的 `error` → `widget:image-error{src}` → 宿主调 `app:widgetLocalImage` 读盘转 dataURL → `widget:image-fix` 换 src | 限定**项目根目录内** + 7 种位图扩展名 + 单文件 8MB；`data:`/`blob:`/`http(s)` 的失败不救（前者不需要，后者被 CSP 禁了救不了） |
+| 导出为图片 | 沙箱内合成：克隆 root → `<canvas>` 单独 `toDataURL` 后换占位 → `foreignObject` 序列化 → `<img>` → canvas 合成 → canvas 图按坐标叠加 → `widget:export-image{dataUrl}` → 宿主 `showSaveDialog` 保存 | 高度 >8000px 时降采样为 1x；`foreignObject` 失败降级为「只画 canvas」并标 `degraded`；15s 超时由宿主兜底 |
+| 另存为 HTML | `app:saveWidgetFile` → `showSaveDialog` → 写文件 | 与「预览栏」共用同一份 HTML；超过 1MB 的面板不落盘 |
+| 防死循环 | 宿主记录 `rescuedRef`（已尝试过的 src 集合），同一张图只救一次 | 图片本身真的不存在时不会无限重试 |
+| 头部按钮密度 | 6 个文字按钮收成「预览栏 + 更多菜单」 | 原文在 900px 宽窗口下会挤成一条看不清的按钮带 |
 
-### 9.5 已知边界
+验收：`node_modules/electron/dist/electron.exe scripts/test-widget-p2.cjs`（8 条断言）——
+本地图片上报、`http(s)`/`data:` 不误报、PNG 合成为合法 `data:image/png`、尺寸覆盖内容。
+
+### 9.5 仍未做（P3 及以后）
+
+见 §1.2 的非目标：手机端 PWA 同版支持（P-5 待产品决策）；`connect-src` 白名单范围（P-4 待决策）。
+
+### 9.6 已知边界
 
 | 边界 | 说明 |
 |---|---|
@@ -454,6 +468,8 @@ node_modules/electron/dist/electron.exe scripts/test-widget-panel.cjs     # 6 �
 | 面板内链接点击被拦截 | 沙箱里没有历史栈，导航即白屏，统一 `preventDefault` |
 | 预览栏副本是快照 | 在预览栏里的改动（如改了输入框）不会回写气泡；两者是两份独立实例 |
 | 快照目录 16MB 上限 | 超出按 mtime 从旧到新删；删了只影响预览栏那个标签页 |
+| 本地图片只能读项目根内的文件 | 面板是不可信内容，不限定目录等于给它整盘读取权 |
+| 导出的 PNG 宽度 = 当前面板宽度 | 截图反映「你现在看到的布局」，不重排；窄窗口里导出也窄 |
 | 并发面板上限 64 | 超出淘汰最旧 token，表现为「面板已过期」+ 重新加载 |
 
 ---

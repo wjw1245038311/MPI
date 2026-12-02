@@ -135,6 +135,15 @@ const api = {
       ipcRenderer.invoke("app:saveWidgetSnapshot", args) as Promise<{ ok: boolean; path?: string }>,
     /** 打开外部网址（只放行 http/https，主进程侧二次校验）。面板在用。 */
     openExternalUrl: (url: string) => ipcRenderer.invoke("app:openExternalUrl", url) as Promise<{ ok: boolean; error?: string }>,
+    /** 面板里的图片加载失败时，让主进程读本地文件转 dataURL（限项目根内）。 */
+    widgetLocalImage: (args: { src: string; projectRoot?: string; cwd?: string }) =>
+      ipcRenderer.invoke("app:widgetLocalImage", args) as Promise<{ ok: boolean; dataUrl?: string }>,
+    /** 面板另存为 .html。 */
+    saveWidgetFile: (args: { html: string; title?: string }) =>
+      ipcRenderer.invoke("app:saveWidgetFile", args) as Promise<{ ok: boolean; path?: string }>,
+    /** 面板导出的 PNG 另存为文件。 */
+    saveWidgetImageFile: (args: { dataUrl: string; title?: string }) =>
+      ipcRenderer.invoke("app:saveWidgetImageFile", args) as Promise<{ ok: boolean; path?: string }>,
     showFileContextMenu: (absPath: string, ctx?: { cwd?: string; rel?: string; copyPath?: boolean }) =>
       ipcRenderer.invoke("app:showFileContextMenu", absPath, ctx),
     /** 对话里附件卡片的右键菜单（资源管理器 / 默认应用 / 复制路径）。 */

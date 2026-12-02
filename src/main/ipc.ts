@@ -102,6 +102,7 @@ import { listObservedTools, recordToolCall } from "./observed-tools";
 import { createHtmlPreviewUrl } from "./html-preview-protocol";
 import { createWidgetUrl } from "./widget-protocol";
 import { saveWidgetSnapshot } from "./widget-snapshot";
+import { localImageAsDataUrl, resolveWidgetProjectRoot, saveWidgetHtml, saveWidgetImage } from "./widget-files";
 import {
   getAuthPath,
   getDiagnostics,
@@ -7162,6 +7163,21 @@ function remoteSafeEventValue(value: unknown, depth = 0, maskPaths = true): unkn
   // 「在预览栏打开」：把面板 HTML 写一份到快照目录，返回路径交给 openPreview。
   ipcMain.handle("app:saveWidgetSnapshot", (_e, args: { html?: string; title?: string }) => {
     const path = saveWidgetSnapshot(args?.html || "", args?.title || "widget");
+    return path ? { ok: true, path } : { ok: false };
+  });
+  // 面板里的图片加载失败 → 宿主读磁盘转 dataURL（限定在项目根内、常见图片类型、8MB 内）
+  ipcMain.handle("app:widgetLocalImage", (_e, args: { src?: string; projectRoot?: string; cwd?: string }) => {
+    const root = resolveWidgetProjectRoot(args?.projectRoot, args?.cwd);
+    const dataUrl = root ? localImageAsDataUrl(args?.src || "", root) : null;
+    return dataUrl ? { ok: true, dataUrl } : { ok: false };
+  });
+  // 面板另存为 .html / .png（走系统对话框，用户取消即不写）
+  ipcMain.handle("app:saveWidgetFile", async (_e, args: { html?: string; title?: string }) => {
+    const path = await saveWidgetHtml(args?.html || "", args?.title || "widget");
+    return path ? { ok: true, path } : { ok: false };
+  });
+  ipcMain.handle("app:saveWidgetImageFile", async (_e, args: { dataUrl?: string; title?: string }) => {
+    const path = await saveWidgetImage(args?.dataUrl || "", args?.title || "widget");
     return path ? { ok: true, path } : { ok: false };
   });
   ipcMain.handle("app:showFileContextMenu", (event, absPath: string, ctx?: { cwd?: string; rel?: string; copyPath?: boolean }) => {

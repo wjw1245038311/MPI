@@ -350,3 +350,10 @@ export const Cloud = (p: P) => (
     <path d="M7 18h9.5a3.5 3.5 0 0 0 .4-6.98A5 5 0 0 0 7.6 9.6 3.7 3.7 0 0 0 7 18Z" />
   </svg>
 );
+export const More = (p: P) => (
+  <svg {...base(p)}>
+    <circle cx="12" cy="5" r="1.4" fill="currentColor" stroke="none" />
+    <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
+    <circle cx="12" cy="19" r="1.4" fill="currentColor" stroke="none" />
+  </svg>
+);

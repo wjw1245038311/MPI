@@ -13,7 +13,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../store";
-import { ChevronDown, ChevronRight, Close, Contract, Copy, Expand, PanelRight, Refresh, Terminal } from "./icons";
+import { Archive, ChevronDown, ChevronRight, Close, Contract, Copy, Download, Expand, More, PanelRight, Refresh, Terminal } from "./icons";
 import type { WidgetFenceData } from "../lib/widget-fence";
 import { collectThemeVars, isDarkTheme } from "../lib/widget-theme";
 
@@ -73,6 +73,12 @@ export function WidgetPanel({
   const [collapsed, setCollapsed] = useState(false);
   const [copied, setCopied] = useState(false);
   const [opening, setOpening] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  /** 用户点取消 / 保存失败时的静默处理：主动取消不该弹错误。 */
+  const pushToastSilently = () => {
+    /* 对话框取消是正常路径，不打扰 */
+  };
   /** 长面板默认裁剪；用户点「展开完整面板」后置 true。 */
   const [expanded, setExpanded] = useState(false);
   // 窗口大小变了要重新算裁剪线（用户拉窄窗口时过长的面板应更早裁剪）
@@ -87,6 +93,11 @@ export function WidgetPanel({
   const readyRef = useRef(false);
   const heightGuard = useRef<HeightGuard>({ lastAcceptedAt: Date.now(), tinyStreak: 0 });
   const mountedRef = useRef(true);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  /** 已经尝试过本地兜底的图片 src（同一张只救一次，防死循环）。 */
+  const rescuedRef = useRef<Set<string>>(new Set());
+  /** 正在进行中的导出请求 id。 */
+  const exportRequestRef = useRef<string | null>(null);
 
   // 取沙箱 URL。每次挂载现取：token 有上限，旧的会被主进程淘汰。
   const requestUrl = useCallback(async () => {
@@ -207,6 +218,42 @@ export function WidgetPanel({
         return;
       }
 
+      if (msg.type === "widget:image-error" && typeof msg.src === "string") {
+        // 面板读不到本地文件（opaque origin + CSP img-src 只有 data:/blob:），
+        // 让主进程读盘转 dataURL 再回推替换。同一 src 只救一次，避免死循环。
+        const src = msg.src;
+        if (rescuedRef.current.has(src)) return;
+        rescuedRef.current.add(src);
+        void (async () => {
+          try {
+            const res = await window.pi.app.widgetLocalImage({
+              src,
+              cwd: useStore.getState().activeProjectCwd || undefined,
+            });
+            if (res?.ok && res.dataUrl) send("widget:image-fix", { src, dataUrl: res.dataUrl });
+          } catch {
+            /* 救不回来就算了，面板保持占位 */
+          }
+        })();
+        return;
+      }
+
+      if (msg.type === "widget:export-image" && msg.requestId === exportRequestRef.current) {
+        setExporting(false);
+        exportRequestRef.current = null;
+        if (typeof msg.error === "string") {
+          useStore.getState().pushToast("error", zh ? `导出失败：${msg.error}` : `Export failed: ${msg.error}`);
+          return;
+        }
+        if (typeof msg.dataUrl === "string") {
+          void (async () => {
+            const res = await window.pi.app.saveWidgetImageFile({ dataUrl: msg.dataUrl, title });
+            if (!res?.ok) pushToastSilently();
+          })();
+        }
+        return;
+      }
+
       if (msg.type === "widget:openLink" && typeof msg.href === "string") {
         // 只放行 http(s)；面板里点链接不该能触发自定义协议或本地文件。
         if (/^https?:\/\//i.test(msg.href)) void window.pi.app.openExternalUrl(msg.href);
@@ -226,7 +273,7 @@ export function WidgetPanel({
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [pushContent, pushTheme, streaming]);
+  }, [pushContent, pushTheme, streaming, zh]);
 
   // 流式结束后把最终内容推一次（finalize 会重跑脚本）
   const wasStreaming = useRef(streaming);
@@ -238,6 +285,17 @@ export function WidgetPanel({
     }
     wasStreaming.current = streaming;
   }, [streaming, pushContent]);
+
+  // 点面板外部关掉「更多」菜单（浮层不收会产生“菜单挂在那”的错觉）
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (event: MouseEvent) => {
+      if (menuRef.current?.contains(event.target as Node)) return;
+      setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [menuOpen]);
 
   // ---- 操作 ---------------------------------------------------------------
   const copyCode = async () => {
@@ -274,6 +332,37 @@ export function WidgetPanel({
       useStore.getState().pushToast("error", err?.message || String(err));
     } finally {
       if (mountedRef.current) setOpening(false);
+    }
+  };
+
+  /** 让沙箱合成 PNG（DOM 在跨源 iframe 里，宿主拿不到，只能由它自己画）。 */
+  const exportImage = () => {
+    if (exporting) return;
+    const requestId = `exp_${Date.now()}`;
+    exportRequestRef.current = requestId;
+    setExporting(true);
+    send("widget:export-image", { requestId });
+    // 超时保护：合成失败可能一个消息都不回
+    window.setTimeout(() => {
+      if (exportRequestRef.current !== requestId) return;
+      exportRequestRef.current = null;
+      setExporting(false);
+      useStore.getState().pushToast(
+        "error",
+        zh ? "导出超时，面板可能过于复杂" : "Export timed out — the panel may be too complex",
+      );
+    }, 15_000);
+  };
+
+  /** 另存为 .html（走系统对话框）。 */
+  const saveAsFile = async () => {
+    try {
+      const res = await window.pi.app.saveWidgetFile({ html: data.html || "", title });
+      if (!res?.ok) {
+        useStore.getState().pushToast("error", zh ? "保存失败" : "Save failed");
+      }
+    } catch (err: any) {
+      useStore.getState().pushToast("error", err?.message || String(err));
     }
   };
 
@@ -334,28 +423,7 @@ export function WidgetPanel({
             <span>{zh ? "收回" : "Collapse"}</span>
           </button>
         )}
-        <button
-          className="widget-panel-btn"
-          onClick={toggleCode}
-          title={viewCode ? (zh ? "返回面板" : "Show panel") : zh ? "查看代码" : "View code"}
-          aria-pressed={viewCode}
-        >
-          <Terminal size={12} />
-          <span>{viewCode ? (zh ? "面板" : "Panel") : zh ? "代码" : "Code"}</span>
-        </button>
-        <button
-          className="widget-panel-btn"
-          onClick={() => void copyCode()}
-          title={zh ? "复制代码" : "Copy code"}
-        >
-          <Copy size={12} />
-          <span>{copied ? (zh ? "已复制" : "Copied") : zh ? "复制" : "Copy"}</span>
-        </button>
-        {phase === "error" && (
-          <button className="widget-panel-btn" onClick={reload} title={zh ? "重新加载" : "Reload"}>
-            <Refresh size={12} />
-          </button>
-        )}
+        {/* 主操作：把面板搬到预览栏（消息滚走后仍可用），单独露出 */}
         <button
           className="widget-panel-btn"
           onClick={() => void openInPreview()}
@@ -365,6 +433,68 @@ export function WidgetPanel({
           <PanelRight size={12} />
           <span>{opening ? (zh ? "打开中" : "Opening") : zh ? "预览栏" : "Pane"}</span>
         </button>
+        {phase === "error" && (
+          <button className="widget-panel-btn" onClick={reload} title={zh ? "重新加载" : "Reload"}>
+            <Refresh size={12} />
+          </button>
+        )}
+        {/* 其余收进「更多」：头部放六个文字按钮会挤成一条看不清的按钮带 */}
+        <div className="widget-panel-more-wrap" ref={menuRef}>
+          <button
+            className="widget-panel-btn"
+            onClick={() => setMenuOpen((v) => !v)}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            title={zh ? "更多操作" : "More actions"}
+          >
+            <More size={12} />
+          </button>
+          {menuOpen && (
+            <div className="widget-panel-menu" role="menu">
+              <button
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  toggleCode();
+                }}
+              >
+                <Terminal size={12} />
+                <span>{viewCode ? (zh ? "返回面板" : "Show panel") : zh ? "查看代码" : "View code"}</span>
+              </button>
+              <button
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  void copyCode();
+                }}
+              >
+                <Copy size={12} />
+                <span>{copied ? (zh ? "已复制" : "Copied") : zh ? "复制代码" : "Copy code"}</span>
+              </button>
+              <button
+                role="menuitem"
+                disabled={exporting || phase === "error"}
+                onClick={() => {
+                  setMenuOpen(false);
+                  exportImage();
+                }}
+              >
+                <Download size={12} />
+                <span>{exporting ? (zh ? "导出中" : "Exporting") : zh ? "导出为图片" : "Export as image"}</span>
+              </button>
+              <button
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  void saveAsFile();
+                }}
+              >
+                <Archive size={12} />
+                <span>{zh ? "保存为 HTML" : "Save as HTML"}</span>
+              </button>
+            </div>
+          )}
+        </div>
         <button
           className="widget-panel-btn widget-panel-close"
           onClick={toggleCollapse}

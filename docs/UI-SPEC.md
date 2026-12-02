@@ -251,14 +251,18 @@
 | active | 按下 | 按下态用 `--overlay-3` | ✅ | — |
 | disabled | — | 本组件无禁用态；「重新加载」只在 error 时渲染 | — | 少一个空置按钮胜过多一个灰按钮 |
 | **expired** | 协议返回 404（token 被淘汰） | 复用 error 条，文案指向「重新加载」（会取新 token） | ✅ | 64 个并发面板才会触发 |
+| **exporting** | 点「导出为图片」 | 菜单项文案变「导出中」，同项置灰防重复点；宿主 15s 超时兜底并报错 | ✅ | 沙箱合成可能一个消息都不回，超时是必需项 |
+| **菜单展开** | 点「更多」 | 浮层 `position: absolute` 挂在 `.widget-panel-head` 内（父级 `.widget-panel` 是定位容器），点外部关闭 | ✅ | 面板头只有 30px，四个菜单项右对齐 |
+| **image-fix** | 面板内本地图片加载失败 | 无可见变化（宿主静默换 src）；救不回来时保留占位 | ✅ | 同一 src 只救一次，防死循环 |
 
-#### 「查看代码」按钮（`.widget-panel-btn`）
+#### 「更多」菜单按钮（`.widget-panel-btn` + `.widget-panel-menu`）
 
 | 状态 | 触发 | 实现 | 判定 |
 |---|---|---|---|
-| default | — | `Terminal` 图标 + 「代码」 | ✅ |
-| pressed | 当前在代码视图 | `aria-pressed="true"` + `--accent-soft` 底 + `--accent` 字，文案变「面板」 | ✅ |
-| hover / focus-visible | 同上表 | 同上表 | ✅ |
+| default | 菜单未展开 | 竖排三点图标，`aria-haspopup="menu"` | ✅ |
+| expanded | 菜单展开 | `aria-expanded="true"`，浮层出现（复制代码 / 导出为图片 / 保存为 HTML / 查看代码） | ✅ |
+| hover / focus-visible | 同上表 | 同上表（菜单项各自也有这两态） | ✅ |
+| disabled | 导出中 / 面板处于 error | 菜单项置灰，`hover` 不生效 | ✅ |
 
 #### 为什么错误条必须给「阶段」
 

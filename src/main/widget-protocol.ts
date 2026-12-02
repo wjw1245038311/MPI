@@ -264,6 +264,7 @@ const SANDBOX_SCRIPT = String.raw`
         while (root.firstChild) root.removeChild(root.firstChild);
         while (temp.firstChild) root.appendChild(temp.firstChild);
       }
+      bindImageHandlers(root);
       scheduleMeasure();
       return;
     }
@@ -271,6 +272,7 @@ const SANDBOX_SCRIPT = String.raw`
     disposeCharts();
     while (root.firstChild) root.removeChild(root.firstChild);
     while (temp.firstChild) root.appendChild(temp.firstChild);
+    bindImageHandlers(root);
     scheduleMeasure();
 
     var queue = Promise.resolve();
@@ -372,6 +374,12 @@ const SANDBOX_SCRIPT = String.raw`
       case 'widget:theme':
         applyTheme(data.vars || {}, data.isDark === true);
         break;
+      case 'widget:image-fix':
+        applyImageFix(data.src, data.dataUrl);
+        break;
+      case 'widget:export-image':
+        exportAsImage(data.requestId || '');
+        break;
       default:
         break;
     }
@@ -401,6 +409,198 @@ const SANDBOX_SCRIPT = String.raw`
     if (!/^https?:\/\//i.test(url)) return;
     post('widget:openLink', { href: url.slice(0, 2000) });
   };
+
+  // ---- 本地图片兜底 --------------------------------------------------------
+  // 面板是 opaque origin，<img src="相对路径"> 没有可解析的基准，绝对路径也读不到
+  // 磁盘（CSP img-src 只有 data:/blob:）。所以：加载失败就上报 src，由宿主读文件
+  // 转 dataURL 再推回来替换。这条通路让面板能用项目里的截图 / 图标。
+  function imgSrcOf(el) {
+    return el.getAttribute('src') || el.getAttribute('href') || el.getAttribute('xlink:href') || '';
+  }
+
+  function looksLocal(src) {
+    if (!src) return false;
+    // data:/blob:/http(s) 都不归这条路管（http 在 CSP 里已禁，失败也没法救）
+    return !/^(data:|blob:|https?:)/i.test(src);
+  }
+
+  function onWidgetImageError(event) {
+    var img = event && event.target;
+    if (!img || typeof img.getAttribute !== 'function') return;
+    var src = imgSrcOf(img);
+    if (!looksLocal(src)) return;
+    post('widget:image-error', { src: src });
+  }
+
+  function bindImageHandlers(scope) {
+    if (!scope) return;
+    var imgs = scope.querySelectorAll('img, image');
+    for (var i = 0; i < imgs.length; i += 1) {
+      // 具名 handler + addEventListener 天然对同一元素去重；morph 保留的旧节点重复绑定无副作用
+      imgs[i].addEventListener('error', onWidgetImageError, false);
+    }
+  }
+
+  function applyImageFix(originalSrc, dataUrl) {
+    if (!root || !originalSrc || !dataUrl) return;
+    var imgs = root.querySelectorAll('img, image');
+    for (var i = 0; i < imgs.length; i += 1) {
+      var el = imgs[i];
+      if (imgSrcOf(el) !== originalSrc) continue;
+      if (el.hasAttribute('src')) el.setAttribute('src', dataUrl);
+      if (el.hasAttribute('href')) el.setAttribute('href', dataUrl);
+      if (el.hasAttribute('xlink:href')) el.setAttribute('xlink:href', dataUrl);
+    }
+  }
+
+  // ---- 导出为图片 ----------------------------------------------------------
+  // 在面板内合成，而不是把 DOM 交给宿主（跨源拿不到）。顺序：
+  //   1) 克隆 root，把 <canvas> 单独 toDataURL（foreignObject 画不出 canvas 内容）
+  //   2) 序列化成 SVG foreignObject，加载成 <img>
+  //   3) 画到 canvas 上，再把第 1 步存的 canvas 图按原坐标叠上去
+  // 失败时降级为「只画 canvas」，再不济就回报错误。
+  function exportAsImage(requestId) {
+    if (!root) {
+      post('widget:export-image', { requestId: requestId, error: 'root missing' });
+      return;
+    }
+    var rect = root.getBoundingClientRect();
+    var width = Math.max(1, Math.ceil(rect.width));
+    var height = Math.max(1, Math.ceil(rect.height));
+    var isDark = document.documentElement.classList.contains('dark');
+    var overlays = [];
+
+    try {
+      var clone = root.cloneNode(true);
+
+      var originals = root.querySelectorAll('canvas');
+      var clones = clone.querySelectorAll('canvas');
+      for (var i = 0; i < originals.length; i += 1) {
+        var srcCanvas = originals[i];
+        var dstCanvas = clones[i];
+        if (!dstCanvas || !dstCanvas.parentNode) continue;
+        try {
+          var cRect = srcCanvas.getBoundingClientRect();
+          overlays.push({
+            dataUrl: srcCanvas.toDataURL('image/png'),
+            x: cRect.left - rect.left,
+            y: cRect.top - rect.top,
+            w: cRect.width,
+            h: cRect.height
+          });
+          var holder = document.createElement('div');
+          holder.style.width = srcCanvas.offsetWidth + 'px';
+          holder.style.height = srcCanvas.offsetHeight + 'px';
+          holder.style.display = 'block';
+          dstCanvas.parentNode.replaceChild(holder, dstCanvas);
+        } catch (_) {
+          // canvas 可能被 taint，跳过这一张
+        }
+      }
+
+      var scripts = clone.querySelectorAll('script');
+      for (var sIdx = 0; sIdx < scripts.length; sIdx += 1) {
+        if (scripts[sIdx].parentNode) scripts[sIdx].parentNode.removeChild(scripts[sIdx]);
+      }
+
+      var htmlContent = new XMLSerializer().serializeToString(clone);
+      var vars = '';
+      for (var v = 0; v < injectedVars.length; v += 1) {
+        var name = injectedVars[v];
+        var value = document.documentElement.style.getPropertyValue(name);
+        if (value) vars += name + ':' + value + ';';
+      }
+      var styleAttr = (vars + (document.documentElement.getAttribute('style') || '')).replace(/"/g, '&quot;');
+      var svgData =
+        '<svg xmlns="http://www.w3.org/2000/svg" width="' + width + '" height="' + height + '">' +
+          '<foreignObject width="100%" height="100%">' +
+            '<html xmlns="http://www.w3.org/1999/xhtml"' + (isDark ? ' class="dark"' : '') +
+              ' style="' + styleAttr + '">' +
+              '<head><style>html,body{margin:0;padding:0;background:transparent}</style></head>' +
+              '<body style="margin:0">' + htmlContent + '</body>' +
+            '</html>' +
+          '</foreignObject>' +
+        '</svg>';
+
+      var img = new Image();
+      img.onload = function () {
+        try {
+          var pad = 16;
+          var scale = height > 8000 ? 1 : 2;
+          var totalW = width + pad * 2;
+          var totalH = height + pad * 2;
+          var out = document.createElement('canvas');
+          out.width = totalW * scale;
+          out.height = totalH * scale;
+          var ctx = out.getContext('2d');
+          ctx.scale(scale, scale);
+          ctx.fillStyle = isDark ? '#1a1a1a' : '#ffffff';
+          ctx.fillRect(0, 0, totalW, totalH);
+          ctx.drawImage(img, pad, pad, width, height);
+
+          var done = 0;
+          var total = overlays.length;
+          function finish() {
+            post('widget:export-image', {
+              requestId: requestId,
+              dataUrl: out.toDataURL('image/png'),
+              width: totalW,
+              height: totalH
+            });
+          }
+          if (!total) return finish();
+          for (var o = 0; o < total; o += 1) {
+            (function (overlay) {
+              var layer = new Image();
+              layer.onload = function () {
+                try { ctx.drawImage(layer, overlay.x + pad, overlay.y + pad, overlay.w, overlay.h); } catch (_) {}
+                done += 1;
+                if (done === total) finish();
+              };
+              layer.onerror = function () {
+                done += 1;
+                if (done === total) finish();
+              };
+              layer.src = overlay.dataUrl;
+            })(overlays[o]);
+          }
+        } catch (err) {
+          post('widget:export-image', { requestId: requestId, error: 'compose failed: ' + (err && err.message) });
+        }
+      };
+      img.onerror = function () {
+        // foreignObject 渲染失败：降级为只画 canvas
+        try {
+          var canvases = root.querySelectorAll('canvas');
+          if (!canvases.length) throw new Error('no canvas to fall back to');
+          var pad2 = 16;
+          var out2 = document.createElement('canvas');
+          out2.width = (width + pad2 * 2) * 2;
+          out2.height = (height + pad2 * 2) * 2;
+          var c2 = out2.getContext('2d');
+          c2.scale(2, 2);
+          c2.fillStyle = isDark ? '#1a1a1a' : '#ffffff';
+          c2.fillRect(0, 0, width + pad2 * 2, height + pad2 * 2);
+          for (var k = 0; k < canvases.length; k += 1) {
+            var cr = canvases[k].getBoundingClientRect();
+            try { c2.drawImage(canvases[k], cr.left - rect.left + pad2, cr.top - rect.top + pad2, cr.width, cr.height); } catch (_) {}
+          }
+          post('widget:export-image', {
+            requestId: requestId,
+            dataUrl: out2.toDataURL('image/png'),
+            width: width + pad2 * 2,
+            height: height + pad2 * 2,
+            degraded: true
+          });
+        } catch (err2) {
+          post('widget:export-image', { requestId: requestId, error: 'svg render failed: ' + (err2 && err2.message) });
+        }
+      };
+      img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgData);
+    } catch (err) {
+      post('widget:export-image', { requestId: requestId, error: (err && err.message) || 'export failed' });
+    }
+  }
 
   // 面板内的链接一律不导航（沙箱里没有历史的上一页，导航即白屏）
   document.addEventListener('click', function (event) {

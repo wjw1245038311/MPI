@@ -13140,3 +13140,58 @@ mark.hl {
   border-color: var(--border);
   color: var(--text);
 }
+
+/* 「更多」菜单：浮层定位在 .widget-panel-head 内（父级 .widget-panel 是定位容器，
+   head 本身不裁剪），面板头只有 30px 高，所以菜单用 absolute + 右对齐。 */
+.widget-panel-more-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.widget-panel-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 152px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+}
+.widget-panel-menu button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.widget-panel-menu button:hover {
+  background: var(--overlay-2);
+}
+.widget-panel-menu button:focus-visible {
+  outline: none;
+  box-shadow: var(--ring-accent);
+}
+.widget-panel-menu button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.widget-panel-menu button:disabled:hover {
+  background: transparent;
+}
+
+:root[data-theme="dark"] .widget-panel-menu {
+  background: var(--surface);
+  border-color: var(--border);
+}
