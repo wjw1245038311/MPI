@@ -18,6 +18,14 @@ import { randomUUID } from "node:crypto";
 import { protocol } from "electron";
 
 const SCHEME = "mpiwidget";
+/**
+ * 允许面板从这些 CDN 加载脚本（P-4 决策，2026-12-01：只放 script-src，不放 connect-src）。
+ *
+ * 白名单依据：覆盖绝大多数图表/可视化库的官方推荐入口，同时都是成熟 CDN。
+ * 加新域之前先想清楚"这个域被投毒时面板能做什么"——面板里跑的任何代码都和
+ * 模型同权，所以这份名单实际上是"模型能引入的外部代码来源"清单。
+ */
+const CDN_HOSTS = ["cdn.jsdelivr.net", "unpkg.com", "esm.sh"];
 /** 同时存在的面板上限。历史消息回放要重新挂载，所以用完不立即删。 */
 const MAX_SESSIONS = 64;
 const SANDBOX_PATH = "/sandbox.html";
@@ -30,8 +38,12 @@ const sessions = new Map<string, Session>();
  *
  * CSP 设计：
  *   - default-src 'none'      一切默认拒绝
- *   - script-src  'unsafe-inline' 'unsafe-eval' blob:
- *       内联骨架 + 模型代码里的 new Function（图表库常用）+ .js 走 blob
+ *   - script-src  'unsafe-inline' 'unsafe-eval' blob: + 3 个 CDN
+ *       内联骨架 + 模型代码里的 new Function（图表库常用）+ .js 走 blob，
+ *       另放行 jsdelivr / unpkg / esm.sh 的 https 以加载 ECharts 这类图表库。
+ *       注意：只放 script-src，connect-src 仍为 'none' ——
+ *       <script src> 只能"加载并执行"，fetch 却能把面板里的数据（含用户填的内容）
+ *       发到外部，两者风险面不同。需要联网取数时再由宿主代取（P-4 第二步）。
  *   - img-src data: blob:     本地图片由渲染层转 dataURL 回填（P2）；不放行 http
  *   - connect-src 'none'      面板不能自己发网络请求（P4 决策：默认最严）
  *   - frame-src 'none'        面板内不能再嵌 iframe
@@ -39,10 +51,13 @@ const sessions = new Map<string, Session>();
  */
 const CSP = [
   "default-src 'none'",
-  "script-src 'unsafe-inline' 'unsafe-eval' blob:",
-  "style-src 'unsafe-inline'",
+  `script-src 'unsafe-inline' 'unsafe-eval' blob: ${CDN_HOSTS.map((h) => `https://${h}`).join(" ")}`,
+  // 样式：内联 + CDN（图表库常带独立 css）。不要另写 style-src-elem——
+  // 它一旦出现会覆盖 style-src，内联样式就没了。
+  `style-src 'unsafe-inline' ${CDN_HOSTS.map((h) => `https://${h}`).join(" ")}`,
+  // 字体：图表库的 woff2 也从同一批 CDN 取
+  `font-src data: ${CDN_HOSTS.map((h) => `https://${h}`).join(" ")}`,
   "img-src data: blob:",
-  "font-src data:",
   "media-src data: blob:",
   "connect-src 'none'",
   "form-action 'none'",
@@ -177,17 +192,18 @@ const SANDBOX_SCRIPT = String.raw`
       var code = script.textContent || '';
       var src = script.getAttribute('src');
       if (src) {
-        // 外部脚本：CSP 只放行 blob:，其余一律失败上报（不放行 http，见 CSP）
-        fetch(src)
-          .then(function (res) {
-            if (!res.ok) throw new Error('HTTP ' + res.status);
-            return res.text();
-          })
-          .then(function (text) { return runCode(text); })
-          .then(resolve, function (err) {
-            reportError('script', 'external script failed: ' + src, err && err.message);
-            resolve();
-          });
+        // 外部脚本用 <script src> 直接加载，而不是 fetch 回来再塞 blob：
+        // connect-src 保持 'none'（P-4），fetch 会失败；而 script-src 放行了
+        // 三个 CDN，<script src> 不受 connect-src 约束。
+        var el = document.createElement('script');
+        el.src = src;
+        if (script.getAttribute('type')) el.setAttribute('type', script.getAttribute('type'));
+        el.onload = function () { resolve(); };
+        el.onerror = function () {
+          reportError('script', 'external script blocked or failed: ' + src);
+          resolve();
+        };
+        document.head.appendChild(el);
         return;
       }
       runCode(code).then(resolve, resolve);

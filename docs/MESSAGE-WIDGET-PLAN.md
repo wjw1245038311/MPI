@@ -134,8 +134,8 @@
 
 | 关键点 | 取值 | 说明 |
 |---|---|---|
-| `script-src` | `'unsafe-inline' 'unsafe-eval' blob:` | 内联脚本 + 图表库的 `new Function`；`.js` 走 blob |
-| 外网资源 | 只放行 3 个 CDN 的 `https:` | 面板内不能请求任意域名 |
+| `script-src` | `'unsafe-inline' 'unsafe-eval' blob:` + 3 个 CDN | 内联脚本 + 图表库的 `new Function`；`.js` 走 blob；CDN 见 §9.8 |
+| 外网资源 | `script-src`/`style-src`/`font-src` 放行 3 个 CDN；`connect-src` 仍 `none` | 能加载库，但不能发请求（§9.8） |
 | `form-action` / `base-uri` | `'none'` | 禁表单外发与 `<base>` 劫持 |
 | `frame-src` | `'none'` | 面板内不能再嵌 iframe（P0 不支持「网页预览」类需求） |
 
@@ -370,7 +370,7 @@ bash scripts/restart-dev.sh                         # 期望：构建成功 + �
 
 | 编号 | 缺什么 | 谁能提供 | 影响 |
 |---|---|---|---|
-| P-4 | 是否允许面板发外网请求（`connect-src` 白名单范围） | 产品决策 | §4.3 |
+| ~~P-4~~ | **已决策（2026-12-01）：只放 `script-src` 白名单（3 个 CDN），`connect-src` 保持 `none`** | 用户决策 | 见 §9.8 |
 | P-5 | 手机端是否同版支持（决定要不要同步改 `markdown-lite.ts`） | 产品决策 | N4 |
 
 ### 自查说明
@@ -388,6 +388,7 @@ bash scripts/restart-dev.sh                         # 期望：构建成功 + �
 | 2026-12-01 | 0.3 | P0 实施完成并验收；P1（主题注入 + sendPrompt 回填 + openLink）落地，新增 `lib/widget-theme.ts` 与 `scripts/test-widget-p1.cjs`（7 条断言） | §9、§4.4 |
 | 2026-12-01 | 0.4 | P2 落地：本地图片兜底、导出 PNG、另存 HTML；头部按钮收进「更多」菜单。新增 `main/widget-files.ts` 与 `scripts/test-widget-p2.cjs`（8 条断言） | §9.3、§9.6 |
 | 2026-12-01 | 0.5 | 修：预览栏里图片全 404（`pi-preview:` 只认文件所在目录为资源根）。协议加「额外资源根」，新增 `scripts/test-preview-roots.cjs`（5 条断言，含反向断言） | §9.7 |
+| 2026-12-01 | 0.6 | P-4 决策落地：`script-src` 放行 jsdelivr / unpkg / esm.sh，`connect-src` 仍 `'none'`；外部脚本从 fetch 改 `<script src>` 直载。新增 `scripts/test-widget-p4.cjs`（5 条断言） | §9.8 |
 
 ---
 
@@ -457,14 +458,14 @@ node_modules/electron/dist/electron.exe scripts/test-widget-panel.cjs     # 6 �
 
 ### 9.5 仍未做（P3 及以后）
 
-见 §1.2 的非目标：手机端 PWA 同版支持（P-5 待产品决策）；`connect-src` 白名单范围（P-4 待决策）。
+见 §1.2 的非目标：手机端 PWA 同版支持（P-5 待产品决策）。P-4 已于 §9.8 决策。
 
 ### 9.6 已知边界
 
 | 边界 | 说明 |
 |---|---|
 | 用户消息里的围栏不渲染 | 用户输入一律纯文本，不执行脚本（`Chat.tsx` 的 `MarkedText` 路径） |
-| 面板不能发外网请求 | 骨架 CSP 的 `connect-src 'none'`（P-4 未决策，先按最严） |
+| 面板不能发外网请求（但可加载 CDN 脚本） | `connect-src 'none'` + `script-src` 三域白名单，见 §9.8 |
 | 面板内不能嵌 iframe、不能开弹窗 | 骨架 CSP `frame-src 'none'` + sandbox 无 `allow-popups` |
 | 面板内链接点击被拦截 | 沙箱里没有历史栈，导航即白屏，统一 `preventDefault` |
 | 预览栏副本是快照 | 在预览栏里的改动（如改了输入框）不会回写气泡；两者是两份独立实例 |
@@ -485,6 +486,23 @@ node_modules/electron/dist/electron.exe scripts/test-widget-panel.cjs     # 6 �
 | 关键约束 | 额外根不能变成逃逸通道 —— 测试断言 A3（`../secret.txt` → 404）专门守这条 |
 | 回归测试 | `scripts/test-preview-roots.cjs`，其中 **B1 是反向断言**：不传额外根时 `resources/icon.png` 必须 404，明确复现修复前行为 |
 | 踩坑 | 在 `data:` 页面里 `fetch` 自定义协议会让 Chromium network service 崩溃（`exit_code=143`）；测试必须让窗口真正导航到目标页再取资源 |
+
+### 9.8 P-4 决策：CDN 白名单（2026-12-01）
+
+| 项 | 决定 |
+|---|---|
+| 放行范围 | `script-src` 增加 `https://cdn.jsdelivr.net`、`https://unpkg.com`、`https://esm.sh` |
+| 未放行 | **`connect-src` 仍为 `'none'`** —— 面板不能 `fetch` 外网 |
+| 连带放行 | `style-src` / `font-src` 也加同一批域（图表库常带独立 css 与 woff2） |
+| 界面提示 | **不加**。面板内容本来就来自模型，多一行提示只是噪声 |
+
+**为什么只放 `script-src` 不放 `connect-src`**：`<script src>` 只能「加载并执行」，而 `fetch` 能把面板里的数据（含用户填进输入框的内容）发到外部。少一个出口就少一类滥用。需要联网取数时，由模型在正文给数据、或走 `sendPrompt` 让宿主去取。
+
+**实现要点**：外部脚本改用 `<script src>` 直接插入，不再 fetch 回来塞 blob —— 因为 `connect-src 'none'` 会让 fetch 失败，而 `<script src>` 不受 `connect-src` 约束。
+
+**已知副作用**：放行 CDN 后，模型可以引入外部代码。这与「面板本来就是不可信内容」的定位一致（面板本来就能跑任意内联脚本），但意味着面板能力不再完全封闭。
+
+**验证**：`npm run test:widget-p4`（5 条断言）—— CDN 脚本能加载执行、`fetch` 仍被拒。测这条时踩过一个坑：最初用 73KB 的 lodash 做样本，本机冷下载 12.4s，撞上测试窗口被误判成「实现坏了」；换成 7KB 的 dayjs（0.4s / 冷 6.7s）后稳定。**慢网络下的大文件不适合做能力断言。**
 
 ---
 
