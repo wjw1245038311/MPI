@@ -15,6 +15,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../store";
 import { ChevronDown, ChevronRight, Close, Contract, Copy, Expand, PanelRight, Refresh, Terminal } from "./icons";
 import type { WidgetFenceData } from "../lib/widget-fence";
+import { collectThemeVars, isDarkTheme } from "../lib/widget-theme";
 
 /** 收到 widget:resize 前的占位高度。 */
 const DEFAULT_HEIGHT = 320;
@@ -53,10 +54,13 @@ type HeightGuard = { lastAcceptedAt: number; tinyStreak: number };
 export function WidgetPanel({
   data,
   streaming,
+  threadId,
 }: {
   data: WidgetFenceData;
   /** 流式中：走 update 帧且不执行脚本；定稿后走 finalize。 */
   streaming?: boolean;
+  /** 所在会话：面板回填输入框时只写这条会话的草稿。 */
+  threadId?: string;
 }) {
   const language = useStore((s) => s.config?.language || "en");
   const zh = language === "zh";
@@ -127,6 +131,25 @@ export function WidgetPanel({
     pushContent();
   }, [pushContent]);
 
+  /**
+   * 主题注入：面板是独立文档，宿主的 CSS 变量不会继承进去，必须主动推。
+   * 两个触发点：握手成功（拿到 ready）与 `data-theme` 变化（App.tsx 切主题）。
+   * 用 rAF 延一帧再读计算样式 —— 刚切完主题时同一帧里读到的还是旧值。
+   */
+  const pushTheme = useCallback(() => {
+    if (!readyRef.current) return;
+    window.requestAnimationFrame(() => {
+      send("widget:theme", { vars: collectThemeVars(), isDark: isDarkTheme() });
+    });
+  }, [send]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const observer = new MutationObserver(() => pushTheme());
+    observer.observe(root, { attributes: true, attributeFilter: ["data-theme", "data-accent"] });
+    return () => observer.disconnect();
+  }, [pushTheme]);
+
   // 握手：ready 之前每 250ms 重发一次 host-ready（宿主可能先于沙箱脚本挂载）。
   useEffect(() => {
     if (!url) return;
@@ -160,6 +183,7 @@ export function WidgetPanel({
       if (msg.type === "widget:ready") {
         readyRef.current = true;
         setPhase((prev) => (prev === "error" || prev === "loading" ? (streaming ? "streaming" : "loading") : prev));
+        pushTheme();
         pushContent();
         return;
       }
@@ -170,6 +194,22 @@ export function WidgetPanel({
         setHeight((prev) => (shouldAcceptHeight(next, prev, heightGuard.current) ? next : prev));
         // 首次拿到高度即视为渲染成功
         setPhase((prev) => (prev === "error" ? prev : streaming ? "streaming" : "ready"));
+        return;
+      }
+
+      if (msg.type === "widget:sendPrompt" && typeof msg.text === "string") {
+        // 面板里的按钮把一段话送回输入框。不直接发出去 —— 让用户先看一眼、
+        // 补一句话再发送，这是「回填」而不是「代发」的边界。
+        const text = msg.text.slice(0, 500);
+        if (text.trim()) {
+          window.dispatchEvent(new CustomEvent("mpi-widget-to-composer", { detail: { threadId, text } }));
+        }
+        return;
+      }
+
+      if (msg.type === "widget:openLink" && typeof msg.href === "string") {
+        // 只放行 http(s)；面板里点链接不该能触发自定义协议或本地文件。
+        if (/^https?:\/\//i.test(msg.href)) void window.pi.app.openExternalUrl(msg.href);
         return;
       }
 
@@ -186,7 +226,7 @@ export function WidgetPanel({
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [pushContent, streaming]);
+  }, [pushContent, pushTheme, streaming]);
 
   // 流式结束后把最终内容推一次（finalize 会重跑脚本）
   const wasStreaming = useRef(streaming);

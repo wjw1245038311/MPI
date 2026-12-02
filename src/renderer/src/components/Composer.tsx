@@ -426,6 +426,32 @@ export function Composer({ threadId }: { threadId: string }) {
     return () => window.removeEventListener("mpi-quote-to-composer", onQuote);
   }, [threadId, draftKey]);
 
+  // 对话内 HTML 面板里的按钮可以把一段文字送回输入框（面板侧 window.sendPrompt）。
+  // 语义是「回填」不是「代发」：只追加到草稿并聚焦，发不发由用户决定。
+  useEffect(() => {
+    const onWidgetPrompt = (event: Event) => {
+      const detail = (event as CustomEvent<{ threadId?: string; text?: string }>).detail;
+      const text = detail?.text;
+      // 只写本会话的草稿；多个面板同时存在时不串台。
+      if (typeof text !== "string" || !text.trim()) return;
+      if (detail?.threadId && detail.threadId !== threadId) return;
+      if (!draftKey) return;
+      const current = useStore.getState().drafts[draftKey];
+      const existing = current?.text ?? "";
+      // 追加而不是覆盖：面板回填的内容常常是对当前草稿的补充。
+      const next = existing.trim() ? `${existing.replace(/\s+$/, "")}\n${text}` : text;
+      patchDraft({ text: next });
+      requestAnimationFrame(() => {
+        taRef.current?.focus();
+        // 光标落到末尾，方便接着写
+        const len = next.length;
+        taRef.current?.setSelectionRange(len, len);
+      });
+    };
+    window.addEventListener("mpi-widget-to-composer", onWidgetPrompt);
+    return () => window.removeEventListener("mpi-widget-to-composer", onWidgetPrompt);
+  }, [threadId, draftKey]);
+
   const autoGrow = () => {
     const ta = taRef.current;
     if (!ta) return;

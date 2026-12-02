@@ -35,6 +35,20 @@ MPI —— 基于 Pi coding agent 的桌面客户端。本文件记录近期各�
    命令行：`npm test -- widget`；沙箱行为：`node_modules/electron/dist/electron.exe scripts/test-widget-sandbox.cjs`
    与 `scripts/test-widget-panel.cjs`。
 
+2. **新：面板跟随主题；面板可把结果回填到输入框**
+   对话内 HTML 面板是独立文档，宿主的配色变量进不去。现在握手成功后由宿主读一遍
+   当前主题的设计变量推给面板，切主题（含强调色预设）时重推；面板里写
+   `var(--bg)` / `var(--surface)` / `var(--accent)` 等即可跟随，另提供一组通用别名
+   （`--color-background-primary`、`--color-text-primary` 等），模型用通用命名也能落到正确颜色。
+
+   面板里的按钮可以用 `window.sendPrompt('文字')` 把结果送回输入框：**追加**到当前草稿并把
+   光标放到末尾，不会替你发送。面板里的 http(s) 链接经 `window.openLink(url)` 交给系统浏览器，
+   `javascript:` 与其它协议在沙箱侧就被挡掉。
+
+   验证方式：发一块用 `var(--surface)` 做背景的面板，切换「设置 → 外观 → 暗色」，面板底色应跟着变
+   （不出现白块）；面板里放一个 `onclick="window.sendPrompt('已算完：L=121.7mm')"` 的按钮，
+   点后在输入框看到那句话被追加进去且光标在末尾、消息未自动发出。
+
 ## v0.17.1（2026-12-01）
 
 1. **文档：用户手册「定时任务」一章重写（中 / 英同步）**

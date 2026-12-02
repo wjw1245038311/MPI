@@ -7336,6 +7336,20 @@ function remoteSafeEventValue(value: unknown, depth = 0, maskPaths = true): unkn
       return { ok: false, error: e?.message || String(e) };
     }
   });
+  /**
+   * 打开外部网址。只放行 http/https —— 面板（沙箱里的不可信内容）会调这个口子，
+   * 不能让它顺带把 file:// / obsidian:// / 自定义协议递进来。
+   */
+  ipcMain.handle("app:openExternalUrl", async (_e, url: string) => {
+    const target = String(url || "").trim();
+    if (!/^https?:\/\//i.test(target)) return { ok: false, error: "unsupported scheme" };
+    try {
+      await shell.openExternal(target);
+      return { ok: true };
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) };
+    }
+  });
   ipcMain.handle("settings:openPath", async (_e, abs: string) => {
     try {
       const err = await shell.openPath(abs);

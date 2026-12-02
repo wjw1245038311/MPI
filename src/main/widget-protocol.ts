@@ -282,6 +282,77 @@ const SANDBOX_SCRIPT = String.raw`
     });
   }
 
+  // ---- 主题 ---------------------------------------------------------------
+  // 宿主推来 :root 上的设计变量（见 src/renderer/src/lib/widget-theme.ts）。
+  // 先清上一次注入的键再写新的：宿主切换主题后有效变量集合可能变（暗色块只覆盖
+  // 一部分），残留的旧值会让面板半亮半暗。
+  var injectedVars = [];
+  var THEME_ALIASES = {
+    // 通用语义名 -> MPI 变量。模型不知道 MPI 的命名，给一组常见写法兜底，
+    // 让 var(--color-background-primary) / var(--background) 这类也能落在正确颜色上。
+    '--color-background-primary': '--surface',
+    '--color-background-secondary': '--surface-muted',
+    '--color-background-tertiary': '--code-bg',
+    '--color-text-primary': '--text',
+    '--color-text-secondary': '--text-dim',
+    '--color-text-tertiary': '--text-faint',
+    '--color-border-primary': '--border-strong',
+    '--color-border-secondary': '--border',
+    '--color-border-tertiary': '--hairline',
+    '--color-accent': '--accent',
+    '--color-danger': '--danger',
+    '--color-warning': '--warn',
+    '--background': '--surface',
+    '--foreground': '--text',
+    '--border-color': '--border',
+    '--accent-color': '--accent'
+  };
+
+  function applyTheme(vars, isDark) {
+    var style = document.documentElement.style;
+    for (var i = 0; i < injectedVars.length; i += 1) style.removeProperty(injectedVars[i]);
+    injectedVars = [];
+
+    for (var name in vars) {
+      if (!Object.prototype.hasOwnProperty.call(vars, name)) continue;
+      var value = vars[name];
+      if (typeof value !== 'string' || !value) continue;
+      style.setProperty(name, value);
+      injectedVars.push(name);
+    }
+
+    // 别名：宿主没直接给这个名字时，用它在宿主侧的对应变量所指的值补上。
+    // 取值的来源就是刚写入的 vars（同一份快照），保证两套名字指向同一个颜色。
+    for (var alias in THEME_ALIASES) {
+      if (!Object.prototype.hasOwnProperty.call(THEME_ALIASES, alias)) continue;
+      var sourceName = THEME_ALIASES[alias];
+      if (vars[alias] !== undefined) continue;
+      if (vars[sourceName] === undefined) continue;
+      style.setProperty(alias, vars[sourceName]);
+      injectedVars.push(alias);
+    }
+
+    document.documentElement.classList.toggle('dark', isDark);
+    document.documentElement.setAttribute('data-widget-theme', isDark ? 'dark' : 'light');
+    document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
+
+    // 面板里的图表库通常要显式重绘，派发事件让它们有机会响应。
+    try {
+      window.dispatchEvent(new CustomEvent('widget:themechange', { detail: { isDark: isDark } }));
+    } catch (_) {}
+  }
+
+  // 骨架自身的兜底配色：宿主尚未推主题时先用这套中性值，避免面板开局一片黑/白。
+  applyTheme({
+    '--color-background-primary': '#ffffff',
+    '--color-background-secondary': '#f5f5f5',
+    '--color-text-primary': '#1a1a1a',
+    '--color-text-secondary': '#666666',
+    '--color-border-tertiary': 'rgba(0, 0, 0, 0.15)',
+    '--font-sans': 'system-ui, -apple-system, Segoe UI, Roboto, sans-serif',
+    '--font-mono': 'SF Mono, Consolas, monospace'
+  }, false);
+
   // ---- 消息入口 -----------------------------------------------------------
   window.addEventListener('message', function (event) {
     var data = event.data;
@@ -298,6 +369,9 @@ const SANDBOX_SCRIPT = String.raw`
       case 'widget:finalize':
         render(data.html, true, 'finalize');
         break;
+      case 'widget:theme':
+        applyTheme(data.vars || {}, data.isDark === true);
+        break;
       default:
         break;
     }
@@ -311,6 +385,22 @@ const SANDBOX_SCRIPT = String.raw`
     var reason = event && event.reason;
     reportError(phase, 'unhandled rejection', reason && (reason.message || String(reason)));
   });
+
+  // ---- 面板可调用的宿主能力 ------------------------------------------------
+  // 刻意只给两个：把一段文字送回输入框、请求宿主打开外部链接。
+  // 参数都截断并做协议白名单，避免面板借这两个口子刷长文本或跑 javascript: URL。
+  window.sendPrompt = function (text) {
+    if (typeof text !== 'string') text = String(text == null ? '' : text);
+    var trimmed = text.slice(0, 500);
+    if (!trimmed.trim()) return;
+    post('widget:sendPrompt', { text: trimmed });
+  };
+
+  window.openLink = function (url) {
+    if (typeof url !== 'string') return;
+    if (!/^https?:\/\//i.test(url)) return;
+    post('widget:openLink', { href: url.slice(0, 2000) });
+  };
 
   // 面板内的链接一律不导航（沙箱里没有历史的上一页，导航即白屏）
   document.addEventListener('click', function (event) {

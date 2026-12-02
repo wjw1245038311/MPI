@@ -133,6 +133,8 @@ const api = {
     /** 把面板 HTML 写入快照目录，返回绝对路径；失败时 ok=false（如内容过大）。 */
     saveWidgetSnapshot: (args: { html: string; title?: string }) =>
       ipcRenderer.invoke("app:saveWidgetSnapshot", args) as Promise<{ ok: boolean; path?: string }>,
+    /** 打开外部网址（只放行 http/https，主进程侧二次校验）。面板在用。 */
+    openExternalUrl: (url: string) => ipcRenderer.invoke("app:openExternalUrl", url) as Promise<{ ok: boolean; error?: string }>,
     showFileContextMenu: (absPath: string, ctx?: { cwd?: string; rel?: string; copyPath?: boolean }) =>
       ipcRenderer.invoke("app:showFileContextMenu", absPath, ctx),
     /** 对话里附件卡片的右键菜单（资源管理器 / 默认应用 / 复制路径）。 */

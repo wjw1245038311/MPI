@@ -385,6 +385,7 @@ bash scripts/restart-dev.sh                         # 期望：构建成功 + �
 |---|---|---|---|
 | 2026-12-01 | 0.1 | 首版：P0 范围、方案 B 选型、消息与高度协议、验收清单 | 新增文档，未改代码 |
 | 2026-12-01 | 0.2 | P-1/P-2/P-4 实测完成（`scripts/test-widget-sandbox.cjs`，15 条断言全过）：自定义协议不继承宿主 CSP，`srcdoc`/`blob:` 继承；方案 B 选型由「推断」升为「实测」 | §结论、§3、§7.1、§8 |
+| 2026-12-01 | 0.3 | P0 实施完成并验收；P1（主题注入 + sendPrompt 回填 + openLink）落地，新增 `lib/widget-theme.ts` 与 `scripts/test-widget-p1.cjs`（7 条断言） | §9、§4.4 |
 
 ---
 
@@ -426,11 +427,24 @@ node_modules/electron/dist/electron.exe scripts/test-widget-panel.cjs     # 6 �
 | 回归：`widgets` 复数不是别名 | 通过（仍是代码块） |
 | 复杂面板（表格 + SVG + canvas + 多输入联动） | 气泡与预览栏均正常 |
 
-### 9.3 仍未做（P1 及以后）
+### 9.3 P1 实施（2026-12-01，同日）
 
-见 §1.2 的非目标：主题 token 注入、`window.sendPrompt` 回填输入框、本地图片转 dataURL、导出 PNG、手机端 PWA 同版支持。
+| 能力 | 实现 | 边界 |
+|---|---|---|
+| 主题跟随 | `lib/widget-theme.ts` 读 `getComputedStyle(documentElement)` 上的自定义属性，过滤到语义前缀白名单；握手成功后推一次，`data-theme` / `data-accent` 变化时用 `MutationObserver` 重推 | 只推已解析的值；尺寸类变量（`--sidebar-w` 等）不推，避免误导面板作者 |
+| 通用别名 | 沙箱侧 `THEME_ALIASES`：`--color-background-primary` → `--surface` 等 15 条 | 面板作者用通用命名也能落到正确颜色；宿主已给同名变量时不覆盖 |
+| 面板回填输入框 | 面板侧 `window.sendPrompt(text)` → 沙箱截断 500 字符 → `widget:sendPrompt` → 宿主派发 `mpi-widget-to-composer` → `Composer.tsx` **追加**到当前会话草稿并聚焦、光标置尾 | 是「回填」不是「代发」，消息不会自动发出；跨会话不串台（按 `threadId` 过滤） |
+| 面板内链接 | `window.openLink(url)` → 沙箱只放行 `http(s)` → `app:openExternalUrl` IPC（主进程二次校验协议） | `javascript:` / `file://` / 自定义协议在沙箱侧就被拒 |
+| 主题重注入的清理 | 沙箱记录 `injectedVars`，每次推新值前先逐个 `removeProperty` | 避免切主题后残留旧键导致半亮半暗 |
 
-### 9.4 已知边界
+验收：`node_modules/electron/dist/electron.exe scripts/test-widget-p1.cjs`（7 条断言）——
+别名映射、`var()` 实际生效、`sendPrompt` 到达且截断、`javascript:` 被拦、`https` 放行。
+
+### 9.4 仍未做（P2 及以后）
+
+见 §1.2 的非目标：本地图片转 dataURL 回填、导出 PNG、手机端 PWA 同版支持。
+
+### 9.5 已知边界
 
 | 边界 | 说明 |
 |---|---|

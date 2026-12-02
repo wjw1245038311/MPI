@@ -387,7 +387,10 @@ function WidgetFenceBlock({ lang, code }: { lang: string; code: string }) {
   if (!parsed || (!parsed.html && !streaming)) {
     return <CodeBlock className={`language-${lang}`}>{code}</CodeBlock>;
   }
-  return <WidgetPanel data={parsed} streaming={streaming || undefined} />;
+  // 会话 id 从 store 取：Markdown 组件不接收它（会污染解析缓存的 key 维度），
+  // 但面板回填输入框时必须知道自己在哪条会话里，否则会写进别的草稿。
+  const threadId = useStore((s) => s.activeThreadId);
+  return <WidgetPanel data={parsed} streaming={streaming || undefined} threadId={threadId ?? undefined} />;
 }
 
 const MD_COMPONENTS = {
