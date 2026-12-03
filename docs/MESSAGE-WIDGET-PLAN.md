@@ -389,6 +389,7 @@ bash scripts/restart-dev.sh                         # 期望：构建成功 + �
 | 2026-12-01 | 0.4 | P2 落地：本地图片兜底、导出 PNG、另存 HTML；头部按钮收进「更多」菜单。新增 `main/widget-files.ts` 与 `scripts/test-widget-p2.cjs`（8 条断言） | §9.3、§9.6 |
 | 2026-12-01 | 0.5 | 修：预览栏里图片全 404（`pi-preview:` 只认文件所在目录为资源根）。协议加「额外资源根」，新增 `scripts/test-preview-roots.cjs`（5 条断言，含反向断言） | §9.7 |
 | 2026-12-01 | 0.6 | P-4 决策落地：`script-src` 放行 jsdelivr / unpkg / esm.sh，`connect-src` 仍 `'none'`；外部脚本从 fetch 改 `<script src>` 直载。新增 `scripts/test-widget-p4.cjs`（5 条断言） | §9.8 |
+| 2026-12-01 | 0.7 | 修：骨架里出现字面 `</script` 导致**所有面板空白且无报错**；新增 `repairScriptTags`（兼容模型把闭合标签写成 `<\/script>`）。新增静态检查 `scripts/test-widget-sandbox-escape.mjs`（8 条断言） | §9.9 |
 
 ---
 
@@ -503,6 +504,19 @@ node_modules/electron/dist/electron.exe scripts/test-widget-panel.cjs     # 6 �
 **已知副作用**：放行 CDN 后，模型可以引入外部代码。这与「面板本来就是不可信内容」的定位一致（面板本来就能跑任意内联脚本），但意味着面板能力不再完全封闭。
 
 **验证**：`npm run test:widget-p4`（5 条断言）—— CDN 脚本能加载执行、`fetch` 仍被拒。测这条时踩过一个坑：最初用 73KB 的 lodash 做样本，本机冷下载 12.4s，撞上测试窗口被误判成「实现坏了」；换成 7KB 的 dayjs（0.4s / 冷 6.7s）后稳定。**慢网络下的大文件不适合做能力断言。**
+
+### 9.9 事故记录：所有面板空白且无报错（2026-12-01）
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 面板完全不渲染（骨架 `widget:ready` 都没发出），宿主侧看不到任何 CSP 违规或运行时错误 |
+| 成因 | 往骨架脚本里加功能时写了 `out += '</script';`。骨架是被拼进 `<script>…</script>` 的，这句**提前闭合了标签**，后面所有骨架代码变成 HTML 文本节点 —— HTML 解析层面完全合法，所以浏览器不报任何错 |
+| 为什么难查 | 三层都「正常」：HTML 合法、CSP 无违规、宿主收到消息但 iframe 里没有可执行的骨架。表现为「面板一片空白」而不是「报错」 |
+| 修法 | 骨架内 5 处字面 `</script`（含两处注释！）全部改为 `<\/script`；注释同样会提前闭合，这点容易漏 |
+| 连带修复 | 新增 `repairScriptTags()`：模型/写作者常把闭合标签写成 `<\/script>`，解析前归一化。用**字符码扫描**而不是正则 —— 反斜杠在正则字面量里的层数与调用方转义层数叠加，极易写错 |
+| 防回归 | `scripts/test-widget-sandbox-escape.mjs`：静态断言骨架内无字面 `</script`（失败时给出行号）、骨架语法合法、关键函数齐全。已接入 `npm test` 自动发现 |
+
+**教训**：骨架这类「被拼进 HTML 的 JS 字符串」，任何地方（含注释）都不能出现 `</script` 字面量。这类错误没有报错，只能靠静态断言拦住。同时，改动后**先跑一遍端到端脚本**再让人验收 —— 本次三个端到端脚本当场就红了（`ready: 0`），只是被发现得晚。
 
 ---
 

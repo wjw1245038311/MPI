@@ -27,7 +27,10 @@ protocol.registerSchemesAsPrivileged([
 // 直接复用主进程源文件里的骨架：把 TS 里 SANDBOX_SCRIPT 那段抽出来，
 // 避免这里再抄一份导致「测试绿了但实现变了」。
 function loadSandboxScript() {
-  const src = fs.readFileSync(path.join(__dirname, "..", "src", "main", "widget-protocol.ts"), "utf8");
+  // 源文件可能是 CRLF：先删掉单独的 \r，避免截断点落在 \r 上留下孤立回车
+  // （js 源里写成两行很容易被写坏，所以用字符码，不写字面反斜杠）
+  const rawSrc = fs.readFileSync(path.join(__dirname, "..", "src", "main", "widget-protocol.ts"), "utf8");
+  const src = rawSrc.split(String.fromCharCode(13)).join("");
   const start = src.indexOf("const SANDBOX_SCRIPT = String.raw`");
   if (start === -1) throw new Error("SANDBOX_SCRIPT not found in widget-protocol.ts");
   const bodyStart = src.indexOf("`", start + "const SANDBOX_SCRIPT = String.raw".length) + 1;

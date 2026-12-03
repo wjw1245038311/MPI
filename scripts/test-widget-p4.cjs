@@ -27,7 +27,9 @@ protocol.registerSchemesAsPrivileged([
 
 // 从实现里抽 CSP 与骨架，保证测的就是线上那份
 function fromImpl() {
-  const src = fs.readFileSync(path.join(__dirname, "..", "src", "main", "widget-protocol.ts"), "utf8");
+  // 源文件可能是 CRLF：先去 CR，否则截断点会落在 \r 上留下孤立回车
+  const rawSrc = fs.readFileSync(path.join(__dirname, "..", "src", "main", "widget-protocol.ts"), "utf8");
+  const src = rawSrc.split(String.fromCharCode(13)).join("");
   const scriptStart = src.indexOf("const SANDBOX_SCRIPT = String.raw`");
   if (scriptStart === -1) throw new Error("SANDBOX_SCRIPT not found");
   const bodyStart = src.indexOf("`", scriptStart + "const SANDBOX_SCRIPT = String.raw".length) + 1;

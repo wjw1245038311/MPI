@@ -250,16 +250,61 @@ const SANDBOX_SCRIPT = String.raw`
   }
 
   // ---- 渲染 ---------------------------------------------------------------
+  // ---- 输入修正 -----------------------------------------------------------
+  // 写作者（包括模型）常把闭合标签写成 <\/script> —— JSON 里一重转义就会变成
+  // 这样。HTML 解析器只认字面 <\/script>，于是脚本标签永不闭合，后面所有
+  // <script> 被当成它的正文吞掉：表现为「面板一片空白、也没有报错」。
+  // 这里在解析前把这种写法改回标准闭合标签。
+  // 不用正则：反斜杠在正则字面量里的层数与调用方的转义层数叠在一起极易写错，
+  // 用字符码做纯字符串扫描，行为一眼可见。
+  function repairScriptTags(input) {
+    var src = String(input || '');
+    var out = '';
+    var i = 0;
+    var SLASH = 47;
+    var LT = 60;
+    while (i < src.length) {
+      var ch = src.charCodeAt(i);
+      if (ch !== LT) { out += src[i]; i += 1; continue; }
+      // 从 < 之后数连续的 92（反斜杠）
+      var j = i + 1;
+      while (j < src.length && src.charCodeAt(j) === 92) j += 1;
+      var hasBackslash = j > i + 1;
+      // 期待： (反斜杠们) / script 、大小写不敏感、后接词边界
+      if (hasBackslash && src.charCodeAt(j) === SLASH) {
+        var tail = src.substr(j + 1, 6);
+        if (tail.toLowerCase() === 'script') {
+          var after = src.charCodeAt(j + 7);
+          var isWordChar = (after >= 48 && after <= 57) || (after >= 65 && after <= 90) || (after >= 97 && after <= 122) || after === 95;
+          if (!isWordChar) {
+            out += '<\/script';
+            i = j + 7;
+            continue;
+          }
+        }
+      }
+      out += src[i];
+      i += 1;
+    }
+    return out;
+  }
+
   function render(html, runScripts, phaseName) {
     phase = phaseName || 'update';
     if (!root) {
       reportError(phase, 'render failed: root element missing');
       return;
     }
+    // 模型（和写作者）常把 <\/script> 写成 <\/script>：JSON 里一重转义变 <\/script>，
+    // 双重转义则变 <\/script>。HTML 解析器只认字面 <\/script>，所以前者会让脚本标签
+    // 永不闭合，后面所有 <script> 被当成它的正文吞掉 —— 表现为「面板一片空白但没报错」。
+    // 这里先归一化再解析；纯文本里出现该序列时改写也无副作用（等价写法）。
+    var normalized = repairScriptTags(html || '');
+
     var temp;
     try {
       temp = document.createElement('div');
-      temp.innerHTML = html || '';
+      temp.innerHTML = normalized;
     } catch (err) {
       reportError(phase, 'render failed: ' + (err && err.message), err && err.stack);
       return;
