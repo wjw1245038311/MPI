@@ -13,6 +13,9 @@ release/
 resources/bundled/
 runtime-release/
 resources/runtime-manifest.json
+# 内置 Git（PortableGit）的归档与清单：同上，由 scripts/bundle-git.mjs 生成，不进仓
+git-release/
+resources/git-runtime-manifest.json
 .runtime-stage/
 .legacy-resources-bundled-*/
 

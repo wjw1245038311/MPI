@@ -78,6 +78,49 @@ for (const command of always) {
   assert.equal(classifyShellCommand(command).risk, "always", `expected non-cacheable approval: ${command}`);
 }
 
+// --- PowerShell：既然 powershell 成了一等工具，只读查询就不能再逐条弹卡 ----
+// 这些是「Windows 原生能力」真正会用的几条。以前它们落在「扩展工具」分支，
+// 每条一张审批卡——用户因此要求的「有些指令用 PowerShell 更方便」会被弹卡抵掉。
+const powerShellReadOnly = [
+  'Get-Service -Name Spooler | Select-Object Name,Status',
+  "Get-ScheduledTask -TaskName MPI* | Format-Table TaskName,State",
+  'Get-ItemProperty -Path "HKLM:\\SOFTWARE\\GitForWindows"',
+  'Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version',
+  "Get-WmiObject Win32_LogicalDisk -Filter 'DriveType=3' | Select-Object DeviceID,FreeSpace",
+  "Get-Process | Sort-Object WorkingSet -Descending | Select-Object -First 5 Name",
+  "Get-ComputerInfo | Select-Object OsName,OsVersion",
+  "systeminfo | Select-String 'OS Name'",
+];
+for (const command of powerShellReadOnly) {
+  const decision = classifyShellCommand(command);
+  assert.equal(decision.risk, "allow", `expected PowerShell read-only allow: ${command}（${decision.reason}）`);
+  assert.notEqual(decision.writes, true, `read-only 不能标成有写入：${command}`);
+}
+
+// 写系统状态的一律要确认（不能因为「能用 PowerShell 了」就放宽）。
+const powerShellWrites = [
+  "Set-ItemProperty -Path HKLM:\\Software\\X -Name A -Value 1",
+  "Restart-Service Spooler",
+  "Register-ScheduledTask -TaskName MPI -Action (Get-Process)",
+  "Stop-Process -Name notepad",
+];
+for (const command of powerShellWrites) {
+  assert.notEqual(classifyShellCommand(command).risk, "allow", `expected non-allow for a system-mutating PowerShell command: ${command}`);
+}
+// 工程内的新建与删除同类：沙箱下不弹卡，但必须带上 writes（严格模式仍要确认）。
+const created = classifyShellCommand("New-Item -Path ./out -ItemType Directory");
+assert.equal(created.risk, "allow", "工程内新建空目录属于低风险");
+assert.equal(created.writes, true, "但它确实是写操作，strict 模式要能拦住");
+
+// --- 在 bash 里嵌 shell：能展开就按展开后的实质定（以前一律「总是确认」）----
+assert.equal(classifyShellCommand('powershell -NoProfile -Command "Get-Service Spooler"').risk, "allow", "内联的只读 PowerShell 应当直接放行");
+assert.notEqual(classifyShellCommand('powershell -NoProfile -Command "Restart-Service Spooler"').risk, "allow", "内联的写操作仍要确认");
+assert.equal(classifyShellCommand("pwsh -c 'Get-Process | Select-Object -First 1'").risk, "allow", "单引号包裹也要能展开");
+// 取不到内联串（-File、变量拼接、多层嵌套）时不得规边判为只读，继续「总是确认」。
+assert.equal(classifyShellCommand("powershell -File ./deploy.ps1").risk, "always", "-File 脚本内容不可见，必须确认");
+assert.equal(classifyShellCommand("cmd /c $script").risk, "always", "拼接变量不可判定");
+assert.equal(classifyShellCommand('powershell -Command "Get-Process" | ForEach-Object { powershell -Command "Stop-Process $_" }').risk, "always", "多段且含嵌套 shell → 维持保守");
+
 const inlinePython = classifyShellCommand('python -c "print(123)"');
 assert.match(inlinePython.reason, /Inline Python/i);
 assert.match(inlinePython.reasonZh, /内联 Python/);

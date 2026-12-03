@@ -35,6 +35,7 @@ export type ShellKind = "bash" | "powershell";
 
 export type ShellSource =
   | "settings" // ~/.pi/agent/settings.json → shellPath
+  | "bundled-git" // 随安装包带的 PortableGit（版本可控、POSIX 工具链齐全）
   | "registry-git" // HKLM\SOFTWARE\GitForWindows → InstallPath
   | "program-files" // %ProgramFiles%\Git\bin\bash.exe & friends
   | "path" // `where bash.exe`, filtered
@@ -86,10 +87,11 @@ function gitBashCandidates(root: string): string[] {
   return [join(root, "bin", "bash.exe"), join(root, "usr", "bin", "bash.exe")];
 }
 
-function windowsBashBashCandidates(deps: ShellResolverDeps, settingsShellPath?: string | null): {
-  path: string;
-  source: ShellSource;
-}[] {
+function windowsBashBashCandidates(
+  deps: ShellResolverDeps,
+  settingsShellPath?: string | null,
+  bundledGitBash?: string | null,
+): { path: string; source: ShellSource }[] {
   const candidates: { path: string; source: ShellSource }[] = [];
   const push = (path: string, source: ShellSource) => {
     if (isRejectedBashPath(path)) return;
@@ -97,7 +99,12 @@ function windowsBashBashCandidates(deps: ShellResolverDeps, settingsShellPath?: 
     candidates.push({ path, source });
   };
 
+  // 用户显式配的优先：他要用自己那套工具链，我们尊重。
   if (settingsShellPath) push(settingsShellPath, "settings");
+  // 内置的排在**自动发现的**之前：注册表 / ProgramFiles / PATH 属于「猜到的」，
+  // 版本与内容都不可控；内置那份是打包时验过 bin/bash.exe 与整套 usr/bin 的。
+  // 路径已失效时 push 会被 fileExists 挡掉，自然退回系统那份。
+  if (bundledGitBash) push(bundledGitBash, "bundled-git");
 
   const gitRoot = deps.registryGitRoot();
   if (gitRoot) for (const p of gitBashCandidates(gitRoot)) push(p, "registry-git");
@@ -145,6 +152,11 @@ function windowsPowerShellCandidates(deps: ShellResolverDeps): { path: string; s
 export interface ResolveShellOptions {
   /** `shellPath` from ~/.pi/agent/settings.json, read by the caller. */
   settingsShellPath?: string | null;
+  /**
+   * 内置 PortableGit 的 `bin\bash.exe`（git-runtime.bundledGitBashPath()）。
+   * 只在**已经解好**的时候传：解析器是同步的，不负责触发解压（那要几十秒）。
+   */
+  bundledGitBash?: string | null;
   deps?: Partial<ShellResolverDeps>;
 }
 
@@ -166,7 +178,7 @@ export function resolveShell(options: ResolveShellOptions = {}): ResolvedShell {
     return { kind: "powershell", path: "pwsh", source: "fallback-pwsh" };
   }
 
-  const bash = windowsBashBashCandidates(deps, options.settingsShellPath ?? null)[0];
+  const bash = windowsBashBashCandidates(deps, options.settingsShellPath ?? null, options.bundledGitBash ?? null)[0];
   if (bash) {
     return { kind: "bash", path: bash.path, source: bash.source, version: deps.probeVersion(bash.path, "bash") ?? undefined };
   }
@@ -187,17 +199,23 @@ export function resolveShell(options: ResolveShellOptions = {}): ResolvedShell {
 }
 
 /**
- * Spawn flags that keep exactly one shell available to the model.
+ * pi 的 spawn 开关。**自 2026-12-03 起不再屏蔽 powershell**。
  *
- * The bash case uses `--exclude-tools` (a denylist) rather than `--tools`
- * (a strict allowlist for built-ins *and* extension/custom tools) because the
- * allowlist would silently disable MPI's own bridge tools (mpi_todo_*,
- * mode switch). The PowerShell case passes no flag at all: the
- * shell-env extension reconciles the active tool set at runtime, which cannot
- * be expressed as a spawn flag without the same allowlist problem.
+ * 这里以前传 `--exclude-tools powershell`：当时会话里只该有一个 shell 工具，
+ * 而模型会按训练先验在 bash 里手写 `powershell -Command "…"`（嵌套 shell：编码乱码、
+ * 引号被两层解析吞掉、权限门逐条弹卡），所以用「只给一个工具」把整件事堵死。
+ *
+ * 现在不需要了：`permission-gate-ext` 能分类 PowerShell 命令，并能把 bash 里内联的
+ * `powershell -Command "…"` 递归展开再判定——「用错工具」不再靠屏蔽防，而是由
+ * 工具描述/提示词引导 + 权限门实际判定。保留两个工具的真实收益是：Windows 原生能力
+ * （服务/计划任务/注册表/CIM/WMI）不再需要先回一句「这需要 PowerShell，确认吗」。
+ *
+ * 函数保留而不删：它仍是「本会话给不给两个 shell」的唯一开关——要退回单 shell
+ * 只改这里，调用方与测试都指着它。不用 `--tools`：那是连扩展工具一起算的严格
+ * 白名单，会把 mpi_todo_* / 模式切换一起关掉。
  */
-export function shellToolFlags(shell: ResolvedShell): { tools?: string[]; excludeTools?: string[] } {
-  return shell.kind === "bash" ? { excludeTools: ["powershell"] } : {};
+export function shellToolFlags(_shell: ResolvedShell): { tools?: string[]; excludeTools?: string[] } {
+  return {};
 }
 
 /** PowerShell reported as the fallback while a real bash might be installable. */

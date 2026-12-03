@@ -125,6 +125,7 @@ node scripts/dev-release.mjs --help          # 只有这三个开关，其余参
 | `npm run dist` | 完整桌面发布包（= bundle + build + electron-builder + sha256 + finalize-runtime） |
 | `npm run pack` | 同上但只出目录（调试用，不打安装包） |
 | `scripts/bundle-runtime.mjs` | 打内置 pi runtime 归档（装进安装包） |
+| `scripts/bundle-git.mjs` | 打内置 PortableGit 归档（bash + git，见 docs/SHELL-ENVIRONMENT.md §3.0）。**发版前先跑一次**：`node scripts/bundle-git.mjs --source <本机 Git 安装目录> --prune`；`npm run dist` 会顺带校验它，产物不在也不阻断（只是这个包不内置 bash） |
 | `scripts/finalize-runtime.mjs` | 把 runtime 归档拷到 Electron 产物旁（QA / Seafile 用） |
 | `scripts/build-app-pack.mjs` | 把示例 app 打成自包含 app 包（`--app=examples/apps/xxx`） |
 | `scripts/build-tui-race-bundle.mjs` | 为 `test-tui-race.cjs` 打 CJS bundle（electron 走 stub） |

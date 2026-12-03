@@ -10,8 +10,11 @@ import { ensureZhiyaFiles, migrateUserProfileToZhiya, zhiyaMasterDir } from "./z
 import { flushTodos, ingestInbox } from "./todo-store";
 import { cleanupOldRuntimes, readManagedPiStatus } from "./core-updater";
 import { ensureEmbeddedRuntimeCurrent } from "./runtime-package";
+import { bundledGitBashPath, bundledGitStatus, ensureBundledGit } from "./git-runtime.ts";
+import { resetShellState, setBundledGitResolver } from "./shell-bootstrap";
 import { registerHtmlPreviewProtocol, registerHtmlPreviewScheme } from "./html-preview-protocol";
 import { registerPdfViewerProtocol, registerPdfViewerScheme } from "./pdf-viewer-protocol";
+import { registerMediaProtocol, registerMediaScheme } from "./media-protocol";
 import { registerTodoAttachmentProtocol, registerTodoAttachmentScheme } from "./todo-attachment-protocol";
 import { registerChatAttachmentProtocol, registerChatAttachmentScheme } from "./chat-attachment-protocol";
 import { registerWidgetProtocol, registerWidgetScheme } from "./widget-protocol";
@@ -153,6 +156,8 @@ app.on("child-process-gone", (_event, details) => {
 
 registerHtmlPreviewScheme();
 registerPdfViewerScheme();
+// 预览栏的视频/音频（Range 流；几百 MB 不适合 base64，见 media-protocol.ts）
+registerMediaScheme();
 registerTodoAttachmentScheme();
 // 对话内 HTML 面板（docs/MESSAGE-WIDGET-PLAN.md）：自定义协议不继承主窗口 CSP，
 // 因此骨架可以带 'unsafe-eval' 而不用给整个 renderer 放权（scripts/test-widget-sandbox.cjs 实测）。
@@ -498,6 +503,7 @@ if (!gotLock) {
     }
     registerHtmlPreviewProtocol();
     registerPdfViewerProtocol();
+    registerMediaProtocol();
     registerTodoAttachmentProtocol();
     registerChatAttachmentProtocol();
     registerWidgetProtocol();
@@ -524,8 +530,31 @@ if (!gotLock) {
     // 必须排在静默安装之后：否则可能在「解压到 versions/<新版本>」之后、「改 current.json」
     // 之前，把它当成非 active 目录删掉（cleanupRuntimeVersions 只保留 active）。
     void runtimeAdopt.finally(() => cleanupOldRuntimes());
+    // 先把「内置 bash 在哪」接到 shell 解析器上，再开任何会话。
+    // 顺序要紧：getShellState 有缓存，接晚了本次运行就用不上内置那份。
+    setBundledGitResolver(bundledGitBashPath);
     registerIpc(getWin);
     bootMark("ipc-registered");
+    // 内置 Git（PortableGit）首次启动解压。放在这里而不是更早：窗口已经建好、
+    // 不阻塞启动画面，而任何会话都还在用户点开之后才会起。
+    // 完成后必须 resetShellState() —— 否则本次运行里解析结果仍停在旧的（可能是 PowerShell）。
+    // 失败静默：没有内置 Git 就等于以前那样（系统 bash，或回退 PowerShell）。
+    void ensureBundledGit()
+      .then((bash) => {
+        if (!bash) {
+          // 不静默：「为什么这次不是内置 bash」必须能从日志里看出来。
+          const status = bundledGitStatus();
+          appendDiagLog(
+            status.version
+              ? `[git-runtime] 未就绪 v${status.version}，缺：${status.missing.join(", ") || "(未知)"}`
+              : "[git-runtime] 本次安装包未内置 Git（行为与以前一致：用系统 bash，没有则回退 PowerShell）",
+          );
+          return;
+        }
+        resetShellState();
+        appendDiagLog(`[git-runtime] 已接入 shell 解析：${bash}`);
+      })
+      .catch((e) => console.warn("[git-runtime] 准备内置 Git 失败:", e));
     // 睡眠 / 待机恢复后立即补判定时任务：系统睡眠期间主进程定时器可能被整体暂停，
     // 只靠 setTimeout 无法保证在唤醒后赶上那一刻。两个事件都接：resume 是系统唤醒，
     // user-did-become-active 是用户回到本机（笔记本合盖场景常只发后者）。

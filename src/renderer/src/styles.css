@@ -1871,6 +1871,61 @@ body.sidebar-resizing * {
   color: var(--text-faint);
 }
 
+/* 对话里的可点路径（行内代码 + 正文裸路径，见 lib/markdown.tsx 的 PathChip）
+   —— 视觉上像「行内代码 + 一个链接」：保留等宽底，给出可点的悬浮/焦点反馈。 */
+.md-path {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  margin: 0 1px;
+  padding: 1px 6px 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--code-bg);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 0.88em;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+  vertical-align: baseline;
+  transition: border-color 0.12s, background 0.12s;
+}
+.md-path:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.md-path:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.md-path:active {
+  background: var(--overlay-3);
+}
+.md-path-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.md-path svg {
+  flex: none;
+  opacity: 0.75;
+}
+.md-path:hover svg {
+  opacity: 1;
+}
+/* 行内代码变来的路径：不加额外底色，跟周围的反引号文字同一个像素高度，
+   只是把光标/边框换成「能点」。 */
+.md-path-inline {
+  padding: 0 5px;
+  background: var(--code-bg);
+  border-color: transparent;
+}
+.md-path-inline:hover {
+  border-color: var(--accent);
+}
+
 /* thinking + tools (frameless — they sit directly on the assistant bubble) */
 .thinking {
   margin: 4px 0 8px;
@@ -4907,6 +4962,76 @@ body.preview-resizing * {
   max-width: 100%;
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-sm);
+}
+/* 预览栏的视频 / 音频（`mpimedia://`，支持 Range） */
+.pv-media {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--preview-surface);
+}
+.pv-media-player {
+  max-width: 100%;
+  max-height: 70vh;
+  border-radius: var(--radius-sm);
+  background: var(--overlay-8);
+}
+.pv-media-audio .pv-media-player {
+  width: 100%;
+  max-width: 520px;
+}
+.pv-media-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.pv-media-loading {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+.pv-media-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 28px 20px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-md);
+  text-align: center;
+}
+.pv-media-error-title {
+  font-size: 13px;
+  color: var(--text);
+}
+.pv-media-error-desc {
+  font-size: 12px;
+  color: var(--text-dim);
+  max-width: 42ch;
+  line-height: 1.6;
+}
+.pv-media-retry {
+  padding: 4px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.pv-media-retry:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.pv-media-retry:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 .pv-pdf {
   display: flex;
@@ -10155,6 +10280,17 @@ mark.hl {
 :root[data-theme="dark"] .msg-artifact:hover {
   background: #26352a;
   border-color: #55725d;
+}
+/* 对话里的可点路径：暗色下容器色已由变量覆盖，只补 hover/active 底色。 */
+:root[data-theme="dark"] .md-path:hover {
+  background: var(--control);
+}
+:root[data-theme="dark"] .md-path:active {
+  background: var(--overlay-4);
+}
+/* 媒体播放器：暗色下播放器底色用 overlay-8（近黑），不必单独调 */
+:root[data-theme="dark"] .pv-media-retry:hover {
+  background: var(--overlay-2);
 }
 :root[data-theme="dark"] .msg-artifact-icon {
   background: #2f4735;

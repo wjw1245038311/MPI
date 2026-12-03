@@ -115,6 +115,8 @@ const api = {
       ipcRenderer.invoke("app:setFeedback", args),
     deleteFeedback: (entryId: string) => ipcRenderer.invoke("app:deleteFeedback", entryId),
     fileExists: (absPath: string) => ipcRenderer.invoke("app:fileExists", absPath),
+    /** 批量探测对话里的路径（返回 `{ path: "file" | "dir" }`，查不到的键不出现）。 */
+    statPaths: (paths: string[]) => ipcRenderer.invoke("app:statPaths", paths) as Promise<Record<string, "file" | "dir">>,
     readImageForMd: (absPath: string) => ipcRenderer.invoke("app:readImageForMd", absPath),
     getPathForFile: (file: File) => {
       try {

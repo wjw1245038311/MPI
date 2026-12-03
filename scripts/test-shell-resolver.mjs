@@ -164,14 +164,41 @@ const resolve = (options) => sr.resolveShell(options);
   ok("什么都没探测到也不抛异常（由调用方引导安装，而不是让每条命令报错）");
 }
 
-// --- 10. spawn flags keep exactly one shell available ------------------------
+// --- 10. spawn flags：两个 shell 都开放 -------------------------------------
 {
   const bash = resolve({ deps: deps({ files: [join("C:\\Program Files", "Git", "bin", "bash.exe")] }) });
-  assert.deepEqual(sr.shellToolFlags(bash), { excludeTools: ["powershell"] });
+  assert.deepEqual(sr.shellToolFlags(bash), {}, "2026-12-03 起不再屏蔽 powershell（权限门已能分类它的命令）");
   const ps = resolve({ deps: deps({ files: [join("C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe")] }) });
-  assert.deepEqual(sr.shellToolFlags(ps), {}, "PS 路径不得传 --tools（会连带禁用扩展工具）");
+  assert.deepEqual(sr.shellToolFlags(ps), {}, "任何路径都不得传 --tools（会连带禁用扩展工具）");
   assert.equal(sr.needsBashInstall(bash), false);
-  ok("工具开关：bash 用 --exclude-tools powershell，PS 路径不传工具白名单");
+  ok("工具开关：bash 与 powershell 都保留，不传任何工具白名单");
+}
+
+// --- 11. 内置 Git：只赢过「系统里找到的」，不赢过用户显式配的 --------------
+{
+  const systemBash = join("C:\\Program Files", "Git", "bin", "bash.exe");
+  const bundled = "C:\\Users\\me\\AppData\\Roaming\\MPI Dev\\git-runtime\\2.55.0.windows.3\\bin\\bash.exe";
+
+  // 没有用户配置 → 用内置的（系统那份版本不可控）
+  const withBundled = resolve({ deps: deps({ files: [systemBash, bundled] }), bundledGitBash: bundled });
+  assert.equal(withBundled.kind, "bash");
+  assert.equal(withBundled.path, bundled);
+  assert.equal(withBundled.source, "bundled-git");
+
+  // 用户显式设了 shellPath → 尊重用户，内置的不得插队
+  const userWins = resolve({ deps: deps({ files: [systemBash, bundled] }), settingsShellPath: systemBash, bundledGitBash: bundled });
+  assert.equal(userWins.path, systemBash, "用户配置的 shellPath 必须继续优先");
+  assert.equal(userWins.source, "settings");
+
+  // 内置路径已失效（升级中被删）→ 必须能退回系统那份，不能报错
+  const staleBundled = resolve({ deps: deps({ files: [systemBash] }), bundledGitBash: bundled });
+  assert.equal(staleBundled.path, systemBash, "内置路径不存在时退回系统 Git，不阻断会话");
+  assert.notEqual(staleBundled.source, "bundled-git");
+
+  // 什么都没传 → 与以前完全一致（不依赖内置也能跑）
+  const plain = resolve({ deps: deps({ files: [systemBash] }) });
+  assert.equal(plain.path, systemBash);
+  ok("内置 Git：赢过自动发现的，让位于用户配置，失效时静默退回");
 }
 
 console.log(`\ntest-shell-resolver: ${passed} 组断言全部通过`);

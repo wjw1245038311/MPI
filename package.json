@@ -39,6 +39,10 @@
     "test:quickadd": "node --experimental-strip-types scripts/test-quick-add-date.mjs",
     "test:config": "node --experimental-strip-types scripts/test-config-inherit.mjs",
     "test:markdown": "node --experimental-strip-types scripts/test-markdown-autolink.mjs",
+    "test:sanitize": "node --experimental-strip-types scripts/test-sanitize-url.mjs",
+    "test:chat-path": "node --experimental-strip-types scripts/test-chat-path.mjs",
+    "test:bare-paths": "node --experimental-strip-types scripts/test-bare-paths.mjs",
+    "test:media": "node --experimental-strip-types scripts/test-media-protocol.mjs",
     "test:slugs": "node scripts/test-markdown-slug.mjs",
     "test:relay-s0": "node scripts/test-relay-s0.mjs",
     "test:relay-device-lifecycle": "node scripts/test-relay-device-lifecycle.mjs",
@@ -113,7 +117,7 @@
     "test:transfers": "node --experimental-strip-types scripts/test-transfer-monitor.mjs",
     "test:releaseprogress": "node --experimental-strip-types scripts/test-release-progress-tail.mjs",
     "test:html-reference": "node --experimental-strip-types scripts/test-html-reference.mjs",
-    "bundle": "node scripts/bundle-runtime.mjs",
+    "bundle": "node scripts/bundle-runtime.mjs && node scripts/bundle-git.mjs",
     "finalize-runtime": "node scripts/finalize-runtime.mjs",
     "pack": "npm run bundle && npm run build && electron-builder --dir && npm run finalize-runtime",
     "dist": "npm run bundle && npm run build && electron-builder && node scripts/write-sha256.mjs && npm run finalize-runtime",
@@ -199,7 +203,9 @@
     "test:widget-p2": "electron scripts/test-widget-p2.cjs",
     "test:widget-p4": "electron scripts/test-widget-p4.cjs",
     "test:pwa-widget": "node --experimental-transform-types scripts/test-pwa-widget.mjs",
-    "test:pwa-widget-srcdoc": "electron scripts/test-pwa-widget-srcdoc.cjs"
+    "test:pwa-widget-srcdoc": "electron scripts/test-pwa-widget-srcdoc.cjs",
+    "bundle:git": "node scripts/bundle-git.mjs",
+    "test:git-runtime": "node --experimental-strip-types scripts/test-git-runtime.mjs"
   },
   "dependencies": {
     "@larksuiteoapi/node-sdk": "^1.73.3",
@@ -313,6 +319,14 @@
       {
         "from": "runtime-release",
         "to": "runtime-package"
+      },
+      {
+        "from": "git-release",
+        "to": "git-package"
+      },
+      {
+        "from": "resources/git-runtime-manifest.json",
+        "to": "git-runtime-manifest.json"
       },
       {
         "from": "resources/icon.png",

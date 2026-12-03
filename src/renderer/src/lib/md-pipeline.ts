@@ -26,8 +26,9 @@ import { visit } from "unist-util-visit";
 import { VFile } from "vfile";
 import { toJsxRuntime } from "hast-util-to-jsx-runtime";
 import { urlAttributes } from "html-url-attributes";
-import { CODE_LANGUAGE_ALIASES, CODE_LANGUAGE_NAMES, CODE_LANGUAGES } from "./code-languages";
-import { remarkTrimAutolinkTrailingUnicode } from "./remark-autolink-trim";
+import { CODE_LANGUAGE_ALIASES, CODE_LANGUAGE_NAMES, CODE_LANGUAGES } from "./code-languages.ts";
+import { remarkTrimAutolinkTrailingUnicode } from "./remark-autolink-trim.ts";
+import { rehypeMpiBarePaths } from "./rehype-bare-paths.ts";
 
 // Module-level constants: markdown parsing + highlight.js is the single most
 // expensive thing the renderer does. The processor must be created once and
@@ -53,6 +54,9 @@ export const REHYPE_PLUGINS = [
   // Must run first: turns raw HTML text nodes into real elements so the rest
   // of the pipeline (and our component overrides, e.g. local <img>) sees them.
   rehypeRaw,
+  // 正文里的裸路径 → <span data-mpi-path>。必须排在 rehypeRaw 之后：
+  // 自定义节点在 raw 之前会被它重整回 text（见 rehype-bare-paths.ts 文件头）。
+  rehypeMpiBarePaths,
   rehypeStripEvents,
   // GitHub-style heading ids so in-document anchor links (e.g. the user
   // manual's table of contents) can jump to headings inside the app.
@@ -76,6 +80,23 @@ const mdProcessor = unified()
   .use(remarkRehype, { allowDangerousHtml: true }) // react-markdown 的默认 remarkRehypeOptions
   .use(REHYPE_PLUGINS as any);
 
+/**
+ * URL 消毒（与 react-markdown 的 defaultUrlTransform 同构，但**额外放行本地路径**）。
+ *
+ * 为什么需要：defaultUrlTransform 只允许 `https?|ircs?|mailto|xmpp` 和「没有协议」的
+ * 相对路径，而 Windows 绝对路径 `E:\out\a.png` 会被当成未知协议 `e:` → 清成空串，
+ * 渲染出来就是一个空 <img>（「图片显示异常」的另一半原因）。这里对它放行，
+ * 真正的文件读取仍由本地 <img> 组件走 IPC（不做网络加载）。
+ *
+ * 放行范围严格：只剩「盘符路径 / UNC / POSIX 根 / Git Bash 挂载点」，其它一律走默认。
+ */
+const LOCAL_PATH = /^(?:[a-zA-Z]:[\\/]|\\\\|\/(?:[a-zA-Z]\/|[^\/]))/;
+
+export function sanitizeUrl(value: string): string {
+  if (LOCAL_PATH.test(value)) return value;
+  return defaultUrlTransform(value);
+}
+
 /** post() 复刻：残留 raw 节点转文本 + URL 属性消毒（defaultUrlTransform）+ hast→React。 */
 function postMd(tree: any, components: Record<string, unknown>): ReactNode {
   visit(tree, (node: any, index: number | undefined, parent: any) => {
@@ -89,8 +110,8 @@ function postMd(tree: any, components: Record<string, unknown>): ReactNode {
         const test = (urlAttributes as Record<string, string[] | null>)[key];
         if (Object.hasOwn(urlAttributes, key) && Object.hasOwn(node.properties, key)) {
           if (test === null || test.includes(node.tagName)) {
-            // 默认实现只用第一个参数（类型也只声明一个）
-            node.properties[key] = defaultUrlTransform(String(node.properties[key] || ""));
+            // 默认实现只用第一个参数（类型也只声明一个）；本地路径单独放行。
+            node.properties[key] = sanitizeUrl(String(node.properties[key] || ""));
           }
         }
       }

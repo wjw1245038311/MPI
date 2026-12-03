@@ -2,7 +2,19 @@ import { memo, createContext, useContext, useEffect, useMemo, useState, type Rea
 import { renderMd } from "./md-pipeline";
 import { useStore } from "../store";
 import { WidgetPanel } from "../components/WidgetPanel";
+import { FileTypeIcon } from "../components/FileTypeIcon";
+import { fileCategory } from "../../../shared/file-kind";
 import { isWidgetFenceLang, parseWidgetFence } from "../../../shared/widget-fence";
+import {
+  detectChatPath,
+  extractPurePath,
+  isAbsoluteChatPath,
+  lineRangeSuffix,
+  resolveChatPath,
+  trimPathPunctuation,
+  truncateChatPath,
+} from "./chat-path.ts";
+import { lookupPathKind, peekPathKind, type PathTargetKind } from "./path-exists.ts";
 
 function extractText(node: ReactNode): string {
   if (node == null || typeof node === "boolean") return "";
@@ -190,6 +202,8 @@ function localLinkCandidates(href: string, mdFileDir?: string | null, projectRoo
   } catch {
     /* malformed % sequence — use the raw value */
   }
+  // Windows 盘符 / UNC / POSIX 根 / Git Bash 挂载点都算绝对：本地图片常见 `E:\out\a.png`
+  // 与 `/e/out/a.png` 两种写法，后者必须能转回盘符路径才能读。
   const isAbsolute = /^[a-zA-Z]:[\\/]/.test(decoded) || decoded.startsWith("/");
   if (isAbsolute) return [normalizeSlashes(decoded)];
   const out: string[] = [];
@@ -203,6 +217,11 @@ function localLinkCandidates(href: string, mdFileDir?: string | null, projectRoo
 
 function makeAnchorComponent(fileBasePath?: string | null, projectRoot?: string | null) {
   return function Anchor({ href, children, ...rest }: any) {
+    // 对话里的 md 没有 fileBasePath：基准用 PathLinkContext 的会话 cwd，
+    // 否则相对链接（`[文档](./docs/a.md)`）会走浏览器默认行为、什么也不发生。
+    const ctx = useContext(PathLinkContext);
+    const mdFileDir = dirOfFile(fileBasePath) ?? ctx?.baseDir ?? null;
+    const root = projectRoot ?? ctx?.projectRoot ?? null;
     // Fragment links (#anchor) jump to headings inside the app instead of
     // opening a new window; everything else keeps target="_blank".
     const isFragment = typeof href === "string" && href.length > 1 && href.startsWith("#");
@@ -237,7 +256,7 @@ function makeAnchorComponent(fileBasePath?: string | null, projectRoot?: string 
           if (/^[a-z][a-z0-9+.-]*:/i.test(href)) return;
           // Local file link — only meaningful when rendering an on-disk md
           // file; in chat messages there is no base dir, so leave as-is.
-          const candidates = localLinkCandidates(href, dirOfFile(fileBasePath), projectRoot);
+          const candidates = localLinkCandidates(href, mdFileDir, root);
           if (!candidates.length) return;
           e.preventDefault();
           void (async () => {
@@ -246,7 +265,7 @@ function makeAnchorComponent(fileBasePath?: string | null, projectRoot?: string 
                 if (await window.pi.app.fileExists(candidate)) {
                   const sep = platformSep();
                   const abs = normalizeSlashes(candidate).split("/").join(sep);
-                  useStore.getState().openPreview(abs, projectRoot ?? undefined);
+                  useStore.getState().openPreview(abs, root ?? undefined);
                   return;
                 }
               } catch {
@@ -294,10 +313,13 @@ function LocalImage({
 }) {
   const hasSrc = typeof src === "string" && src.length > 0;
   const isRemote = hasSrc && /^(https?:|data:|blob:)/i.test(src);
-  const mdFileDir = dirOfFile(fileBasePath);
+  // 基准目录：读磁盘 md 时是文件所在目录，对话里是会话 cwd（来自 PathLinkContext）。
+  const ctx = useContext(PathLinkContext);
+  const mdFileDir = dirOfFile(fileBasePath) ?? ctx?.baseDir ?? null;
+  const root = projectRoot ?? ctx?.projectRoot ?? null;
   const candidates = useMemo(
-    () => (hasSrc && !isRemote ? localLinkCandidates(src, mdFileDir, projectRoot) : []),
-    [src, hasSrc, isRemote, mdFileDir, projectRoot],
+    () => (hasSrc && !isRemote ? localLinkCandidates(src!, mdFileDir, root) : []),
+    [src, hasSrc, isRemote, mdFileDir, root],
   );
   // Synchronous cache check so re-renders don't flash an empty box.
   const [dataUrl, setDataUrl] = useState<string | null>(() => {
@@ -355,15 +377,16 @@ function LocalImage({
 
 function makeImgComponent(fileBasePath?: string | null, projectRoot?: string | null) {
   return function Img({ src, alt, width, height }: any) {
-    if (!fileBasePath)
-      return <img className="md-img" src={src} alt={alt || ""} width={width} height={height} />;
+    // 没有 fileBasePath（对话里的 md）时，相对图片仍可解析 —— 基准是 PathLinkContext
+    // 里的会话 cwd（下面的 LocalImage 读 context）。绝对本地路径（E:\… / /e/…）
+    // 不走 <img src>，因为渲染层是 http 源，浏览器不会为本机文件发请求。
     return (
       <LocalImage
         src={src}
         alt={alt}
         width={width}
         height={height}
-        fileBasePath={fileBasePath}
+        fileBasePath={fileBasePath ?? null}
         projectRoot={projectRoot ?? undefined}
       />
     );
@@ -393,6 +416,171 @@ function WidgetFenceBlock({ lang, code }: { lang: string; code: string }) {
   return <WidgetPanel data={parsed} streaming={streaming || undefined} threadId={threadId ?? undefined} />;
 }
 
+// --- 路径点击（行内代码 + 正文裸路径）--------------------------------------
+//
+// 为什么走 context 而不是组件 props：`MD_COMPONENTS` 与缓存下来的元素树是**跨实例
+// 共享**的（切会话免重解析，见下方的解析缓存），把 cwd 烘进组件会让不同会话复用
+// 同一棵缓存树 —— 路径按错的目录拼。context 在渲染时才展开，缓存树保持中立。
+//
+// 谁提供：对话里是 Chat.tsx（会话 cwd）；只有读磁盘 md 的预览栏才给 fileBasePath。
+interface PathLinkContextValue {
+  /** 相对路径的基准目录；null = 不处理相对路径（只用绝对路径）。 */
+  baseDir: string | null;
+  /** 预览栏的 md 文件路径（相对链接先按它所在目录找）。 */
+  fileBasePath: string | null;
+  projectRoot: string | null;
+}
+
+const PathLinkContext = createContext<PathLinkContextValue | null>(null);
+
+const PathLinkProvider = PathLinkContext.Provider;
+
+// --- 正文里的裸路径（rehype-bare-paths.ts 切出来的 span）-------------------
+//
+// 切分只是「候选」；**存在才变链接**（P2-7 的硬要求）。判定用的基准目录来自上面的
+// PathLinkContext，存在性交给 path-exists（合批 + 缓存）。没基准目录时只认绝对路径。
+
+/** 相对路径的基准目录：读磁盘 md 时优先文件所在目录，否则用会话 cwd。 */
+function baseDirOf(ctx: PathLinkContextValue | null): string | null {
+  if (!ctx) return null;
+  if (ctx.fileBasePath) return dirOfFile(ctx.fileBasePath);
+  return ctx.baseDir;
+}
+
+function absPathFor(raw: string, ctx: PathLinkContextValue | null): string {
+  const pure = extractPurePath(trimPathPunctuation(raw));
+  if (!pure) return "";
+  const base = isAbsoluteChatPath(pure) ? null : baseDirOf(ctx);
+  return resolveChatPath(pure, base);
+}
+
+function BarePathLink({ path }: { path: string }) {
+  const ctx = useContext(PathLinkContext);
+  const language = useStore((s) => s.config?.language || "en");
+  const zh = language === "zh";
+  const abs = useMemo(() => absPathFor(path, ctx), [path, ctx]);
+  const [kind, setKind] = useState<PathTargetKind | null | undefined>(() => peekPathKind(abs));
+
+  useEffect(() => {
+    if (!abs) return;
+    const known = peekPathKind(abs);
+    if (known !== undefined) {
+      setKind(known);
+      return;
+    }
+    let alive = true;
+    void lookupPathKind(abs).then((hit) => {
+      if (alive) setKind(hit);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [abs]);
+
+  // 还不知道 / 查过不存在 → 原文。这是「不许乱变蓝」的兜底。
+  if (!abs || !kind) return <>{path}</>;
+
+  return (
+    <PathChip
+      abs={abs}
+      display={path}
+      kind={kind}
+      zh={zh}
+      onOpen={() => openResolvedPath(abs, kind, ctx)}
+    />
+  );
+}
+
+/** 路径打开的单一入口（行内代码与正文裸路径共用）。目录走资源管理器。 */
+function openResolvedPath(abs: string, kind: PathTargetKind, ctx: PathLinkContextValue | null): void {
+  if (kind === "dir") {
+    void window.pi.app.openFolderInExplorer(abs).catch(() => {});
+    return;
+  }
+  const root = ctx?.projectRoot ?? baseDirOf(ctx) ?? undefined;
+  void useStore.getState().openPreview(abs, root);
+}
+
+function PathChip({
+  abs,
+  display,
+  kind,
+  zh,
+  onOpen,
+  inline = false,
+}: {
+  abs: string;
+  display: string;
+  kind: PathTargetKind;
+  zh: boolean;
+  onOpen: () => void;
+  inline?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      className={`md-path${inline ? " md-path-inline" : ""} md-path-${kind}`}
+      title={`${zh ? "打开" : "Open"}：${abs}`}
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        onOpen();
+      }}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        void window.pi.app.showFileContextMenu(abs, { copyPath: true });
+      }}
+    >
+      <FileTypeIcon
+        isDir={kind === "dir"}
+        cat={kind === "dir" ? undefined : fileCategory(display)}
+        size={12}
+        variant="line"
+      />
+      <span className="md-path-text">{truncateChatPath(display)}</span>
+    </button>
+  );
+}
+
+/**
+ * 行内代码：可能是路径（`E:\out\a.pptx`、`src/a.ts#L12`）。
+ *
+ * 与正文裸路径的区别：这里**不查磁盘**。反引号是作者显式标的「标识」，把它链接化
+ * 是显式语义；文件不在时由预览栏自己报「File not found」，而不是把用户写的东西
+ * 默认成普通文本。
+ */
+function InlineCodePath({ raw, children, ...rest }: { raw: string; children?: ReactNode; [key: string]: unknown }) {
+  const ctx = useContext(PathLinkContext);
+  const language = useStore((s) => s.config?.language || "en");
+  const detected = useMemo(() => detectChatPath(raw), [raw]);
+  if (!detected.isPath || detected.kind === "symbol") {
+    return (
+      <code className="inline-code" {...rest}>
+        {children}
+      </code>
+    );
+  }
+  const abs = absPathFor(raw, ctx);
+  if (!abs) {
+    return (
+      <code className="inline-code" {...rest}>
+        {children}
+      </code>
+    );
+  }
+  return (
+    <PathChip
+      abs={abs}
+      display={`${detected.purePath}${lineRangeSuffix(detected.range)}`}
+      kind={detected.kind === "directory" ? "dir" : "file"}
+      zh={language === "zh"}
+      inline
+      onOpen={() => openResolvedPath(abs, detected.kind === "directory" ? "dir" : "file", ctx)}
+    />
+  );
+}
+
 const MD_COMPONENTS = {
   pre: ({ children }: any) => <>{children}</>,
   code: ({ className, children, ...rest }: any) => {
@@ -407,10 +595,13 @@ const MD_COMPONENTS = {
       }
       return <CodeBlock className={className}>{children}</CodeBlock>;
     }
+    // 行内代码：可能是路径（`E:\out\a.pptx`、`src/a.ts#L12`）。
+    // 这里的判定**不查磁盘**：模型用反引号标出的是一个「标识」，把它当路径链接化
+    // 是显式语义；文件不在时点击给 toast，而不是把用户写的东西变成普通文本。
     return (
-      <code className="inline-code" {...rest}>
+      <InlineCodePath raw={extractText(children)} {...rest}>
         {children}
-      </code>
+      </InlineCodePath>
     );
   },
   table: ({ children }: any) => (
@@ -418,6 +609,12 @@ const MD_COMPONENTS = {
       <table>{children}</table>
     </div>
   ),
+  /** 正文里的裸路径候选（rehype-bare-paths.ts 切出来的 `span[data-mpi-path]`）。 */
+  span: ({ children, ...rest }: any) => {
+    const candidate = rest["data-mpi-path"];
+    if (typeof candidate === "string" && candidate) return <BarePathLink path={candidate} />;
+    return <span {...rest}>{children}</span>;
+  },
 };
 
 // --- Parse cache（切换会话重挂载免重复解析）---------------------------------
@@ -493,6 +690,7 @@ export const Markdown = memo(
     containerRef,
     fileBasePath,
     projectRoot,
+    cwd,
     noCache,
   }: {
     text: string;
@@ -501,6 +699,9 @@ export const Markdown = memo(
      *  enables relative links to open local files. */
     fileBasePath?: string | null;
     projectRoot?: string | null;
+    /** 会话工作目录：相对路径用它拼绝对路径（对话里的产物路径、相对链接、
+     *  相对图片都靠它）。不传 = 只认绝对路径。 */
+    cwd?: string | null;
     /** 流式内容每个 tick 都在变：不入缓存，避免中间态挤掉已定稿条目。 */
     noCache?: boolean;
   }) {
@@ -510,11 +711,18 @@ export const Markdown = memo(
       if (noCache) return renderMd(src, components);
       return cachedRenderMd(src, `${fileBasePath ?? ""}\u0001${projectRoot ?? ""}`, components);
     }, [src, fileBasePath, projectRoot, noCache]);
+    // 路径上下文（不进 memo 依赖：解析后的元素树是 context 无关的，只在渲染时读）
+    const pathContext = useMemo<PathLinkContextValue>(
+      () => ({ baseDir: cwd ?? null, fileBasePath: fileBasePath ?? null, projectRoot: projectRoot ?? null }),
+      [cwd, fileBasePath, projectRoot],
+    );
     // noCache 同时当作「内容还在流式」的信号，供对话内面板区分 update/finalize。
     return (
-      <div className="md" ref={containerRef}>
-        <WidgetStreamingContext.Provider value={!!noCache}>{node}</WidgetStreamingContext.Provider>
-      </div>
+      <PathLinkProvider value={pathContext}>
+        <div className="md" ref={containerRef}>
+          <WidgetStreamingContext.Provider value={!!noCache}>{node}</WidgetStreamingContext.Provider>
+        </div>
+      </PathLinkProvider>
     );
   },
 );

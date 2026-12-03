@@ -104,6 +104,52 @@ MPI —— 基于 Pi coding agent 的桌面客户端。本文件记录近期各�
    普通 ```html / ```choices 代码块不受影响。
    命令行：`npm test -- pwa-widget`、`npm run test:pwa-widget-srcdoc`。
 
+7. **新：对话里的文件路径可以直接点开；本地图片不再空白；预览栏能放视频和音频**
+   此前模型给出的产物路径只能手动复制到资源管理器；`![](E:\out\a.png)` 这类本机图片一律
+   变成空白框；点开 mp4 一律「暂不支持预览」。三件事的根因都不在显示层，已一并修掉：
+
+   - **路径可点**：反引号里的路径（`E:\out\a.pptx`、`/e/out/a.png`、`src/a.ts#L12-L20`）
+     渲染成带文件图标的按钮，点一下进预览栏；右键可「在资源管理器中显示 / 用默认应用打开 /
+     复制路径」；目录点开是资源管理器。正文里裸写的路径也会变链接，但**要先确认磁盘上真的
+     存在**——查不到就保持纯文本，不会把正文变成一片蓝色。
+   - **本地图片**：渲染管线原本把 `E:\…` 当作未知协议清成空串，现在放行盘符路径 / UNC /
+     Git Bash 挂载点，由主进程读盘转 dataURL 显示；相对路径按会话工作目录解析。
+     全部相对链接（`[文档](./docs/a.md)`）同时修好——之前对话里点了没反应。
+   - **视频 / 音频**：预览栏新增播放器，走 `mpimedia://` 流式协议并支持 Range，拖动进度条
+     不会整段重下。浏览器解不了的容器（mkv / avi / wmv / rmvb…）会明确说「该格式需要转码」，
+     而不是黑屏；20 秒拿不到媒体信息（常见于 H.265）会显示「加载超时 + 重试」。
+
+   验证方式：在一个会话里发送——
+   ```
+   `E:\MyWorkspace\Project\MPI\package.json`
+   产物在 E:\MyWorkspace\Project\MPI\changelog.md ，另一个 E:\nope\x.png 不存在
+   ![](resources/icon.png)
+   ```
+   第一条应变成可点按钮，点开在预览栏看到 JSON；第二条变链接、第三条保持纯文本；
+   图片正常显示。再把任一本机 mp4 的路径放进反引号点开，预览栏里应能播放并拖动进度条。
+   命令行：`npm test -- chat-path`、`npm test -- bare-paths`、`npm test -- media`、`npm test -- sanitize`。
+
+8. **新：安装包自带一份 bash（不再依赖用户装过 Git），PowerShell 也不再被限制**
+
+   两件事，方向相同：让「跑命令」不再因环境而异、也不再为了避开麻烦而禁止你做什么。
+
+   - **内置 PortableGit**：安装包带一份版本可控的 Git for Windows，首次启动在后台解压到应用
+     数据目录。之前如果这台机器没装 Git，会话会静默降到 PowerShell：ripgrep / sed / gawk /
+     find 这些约定全没了，路径写法也换了方言。现在任何 Windows 上都是同一套 bash + git。
+     顺序是：你自己在设置里指定的路径 > 内置的 > 系统里自动发现的（注册表 / ProgramFiles / PATH）；
+     内置的没解好或路径失效时静默退回，不会报错。卸载/升级后重进应用会重新解一份。
+     注：官方的 MinGit 我们用不了（实测它没有 `bin/bash.exe`，进程替换也坏），所以内置的是完整版。
+   - **PowerShell 可用了**：`powershell` 作为独立工具开放（以前在 bash 会话里被隐掉，需要
+     Windows 原生能力时还得先问你一句）。现在服务、计划任务、注册表、CIM/WMI 这类查询
+     直接就能跑：只读的 Get-Service / Get-ScheduledTask / Get-ItemProperty / Get-CimInstance
+     等不再逐条弹确认卡；写系统状态的（Set-/Restart-/Register-/Stop-）照旧要确认。
+     即使在 bash 里写了 `powershell -Command "…"`，权限门也会先看里面那句到底是什么。
+
+   验证方式：设置 → 系统 → Shell 运行时，「来源」应显示 `bundled-git`（或你自己配的路径）。
+   新开会话问一句「用 PowerShell 看一下本机的服务 Spooler 状态」：应当直接执行不弹卡。
+   再问「用 PowerShell 重启服务 Spooler」：应当弹出一张确认卡。命令行：
+   `npm test -- shell`、`npm test -- permission`、`npm test -- git-runtime`。
+
 ## v0.17.1（2026-12-01）
 
 1. **文档：用户手册「定时任务」一章重写（中 / 英同步）**

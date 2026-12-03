@@ -82,6 +82,8 @@ const cleanup = () => {
 /** Spawn pi in rpc mode with the same shell-related argv MPI produces. */
 function startPi({ shellInfo, excludePowershell }) {
   const args = ["--mode", "rpc"];
+  // 2026-12-03：bash 会话不再传 `--exclude-tools powershell`（两个 shell 都开放）。
+  // 保留这个参数只为「万一要退回单 shell，这里能一键验证旧 argv 仍被接受」。
   if (excludePowershell) args.push("--exclude-tools", "powershell");
   args.push("--extension", writeShellEnvExtension(extDir));
   const child = spawn(process.execPath, [cli, ...args], {
@@ -145,7 +147,7 @@ try {
       cwd: work,
       os: "Windows 10 (10.0.19045) x64",
     };
-    const { response, send, stderr } = startPi({ shellInfo: info, excludePowershell: true });
+    const { response, send, stderr } = startPi({ shellInfo: info, excludePowershell: false });
     send({ id: "t1", type: "get_commands" });
     const res = await response;
     assert.notEqual(res.success, false, `pi rejected the rpc command: ${JSON.stringify(res)}`);
@@ -154,7 +156,7 @@ try {
       !/mpi-shellev|Failed to load extension|Cannot find module/.test(stderr()),
       `extension load must be clean; stderr: ${stderr().slice(-800)}`,
     );
-    ok("真实 pi 进程：接受 --exclude-tools powershell，shell-env 扩展加载无报错");
+    ok("真实 pi 进程：bash 会话不带任何工具开关，shell-env 扩展加载无报错");
   }
 
   // --- 2. powershell fallback: no tool flags, extension still loads ---------

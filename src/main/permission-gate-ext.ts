@@ -20,14 +20,24 @@ type HardRiskRule = {
   reasonZh: string;
 };
 
+/**
+ * 「处在被调用的位置上」的片段（行首，或紧跟在 `;` `&` `|` 后面）。
+ *
+ * 为什么不能直接 `\b(name)\b`：PowerShell 的动词-名词 cmdlet 用连字符分隔，而 `-` 在正则里
+ * 就是单词边界——`Format-Table` 会被 `\bformat\b` 命中（实测：`Get-ScheduledTask | Format-Table`
+ * 被判成「磁盘格式化」）。模型改用 powershell 工具后这类误判会成批出现，所以上下文必须钉在
+ * 命令位上。新增规则时同样适用。
+ */
+const CMD_POS = String.raw`(?:^|[;&|]\s*)`;
+
 const HARD_RISK_RULES: HardRiskRule[] = [
   {
-    pattern: /\b(format|format-volume|mkfs(?:\.\w+)?|diskpart|dd|wipefs)\b/i,
+    pattern: new RegExp(`${CMD_POS}(?:format(?:\.com)?|format-volume|mkfs(?:\.\w+)?|diskpart|dd|wipefs)(?:\s|$)`, "i"),
     reason: "A disk formatting or raw disk-write command was detected. It can destroy an entire volume.",
     reasonZh: "检测到磁盘格式化或原始磁盘写入命令，可能破坏整个磁盘卷。",
   },
   {
-    pattern: /\b(shutdown|reboot|halt|poweroff|restart-computer|stop-computer)\b/i,
+    pattern: new RegExp(`${CMD_POS}(?:shutdown|reboot|halt|poweroff|restart-computer|stop-computer)(?:\s|$)`, "i"),
     reason: "A system shutdown or restart command was detected.",
     reasonZh: "检测到关机或重启系统的命令。",
   },
@@ -129,7 +139,18 @@ const READ_ONLY_SEGMENTS: RegExp[] = [
   /^(?:cat|get-content|gc|type)(?:\s+[^;&|<>]*)?$/i,
   /^(?:rg|grep|findstr|select-string)(?:\s+[^;&|<>]*)?$/i,
   /^(?:where|where\.exe|which|get-command|test-path|resolve-path|get-item|get-process)(?:\s+[^;&|<>]*)?$/i,
-  /^(?:select-object|sort-object|measure-object|format-table|format-list)(?:\s+[^;&|<>]*)?$/i,
+  // PowerShell 的查询类动词（Get-* 按约定不改状态）。这批是「Windows 原生能力」
+  // 真正会用的：服务、计划任务、注册表、CIM/WMI 硬件与进程信息。少了它们，
+  // 模型改用 powershell 工具仍然每条弹卡——那内置 PowerShell 支持就白做了。
+  // 写动词（Set-/New-/Remove-/Start-/Stop-/Restart-/Install-）不在列，照旧要确认。
+  /^(?:get-service|get-apservice)(?:\s+[^;&|<>]*)?$/i,
+  /^(?:get-scheduledtask|get-scheduledtaskinfo)(?:\s+[^;&|<>]*)?$/i,
+  /^(?:get-itemproperty|get-itempropertyvalue|gp|gpvalue)(?:\s+[^;&|<>]*)?$/i,
+  /^(?:get-ciminstance|get-wmiobject|gwmi|gcim)(?:\s+[^;&|<>]*)?$/i,
+  // `secedit` 不列入：它带 `/configure` 时会写安全策略，光看命令名分不出来。
+  /^(?:get-computerinfo|get-localsecuritypolicy|systeminfo)(?:\s+[^;&|<>]*)?$/i,
+  /^(?:get-member|get-typeinfo|describe-object)(?:\s+[^;&|<>]*)?$/i,
+  /^(?:select-object|sort-object|group-object|measure-object|format-table|format-list|format-wide)(?:\s+[^;&|<>]*)?$/i,
   /^(?:head|tail|wc)(?:\s+[^;&|<>]*)?$/i,
   /^git\s+(?:status|diff|log|show|rev-parse|ls-files|grep|ls-tree|cat-file|describe|name-rev)(?:\s+[^;&|<>]*)?$/i,
   /^git\s+branch\s+--show-current(?:\s+[^;&|<>]*)?$/i,
@@ -319,6 +340,48 @@ function splitShellWords(segment: string): string[] | null {
 
 function commandName(value: string): string {
   return value.trim().split(/[\\/]/).pop()?.replace(/\.exe$/i, "").toLowerCase() || "";
+}
+
+/**
+ * 如果这一段只是「把另一段 shell 代码交给某个解释器」，返回被交出去的那段；否则 null。
+ *
+ * 只认三种确定形态（宁少不多）：
+ *   `powershell|pwsh [flags] -Command|-c <一个引号包住的串>`
+ *   `cmd [flags] /c|/k <引号串>`
+ *   `bash|sh|zsh [flags] -c <引号串>`
+ *
+ * 为什么不做更多（比如把 `Get-Process | …` 里的管道再拆）：跨方言拆控制符会把
+ * PowerShell 的 `|`、`$` 误读成 shell 语法，判错比不判更糟。取不到就维持「总是确认」。
+ */
+function delegatedShellPayload(segment: string): string | null {
+  const words = splitShellWords(segment);
+  if (!words || words.length < 3) return null;
+  const shell = commandName(words[0]);
+  const payloadFlag: Record<string, string[]> = {
+    powershell: ["-command", "-c", "-encodedcommand", "-enc"],
+    pwsh: ["-command", "-c", "-encodedcommand", "-enc"],
+    cmd: ["/c", "/k"],
+    bash: ["-c"],
+    sh: ["-c"],
+    zsh: ["-c"],
+  };
+  const wanted = payloadFlag[shell];
+  if (!wanted) return null;
+  for (let i = 1; i < words.length - 1; i++) {
+    // 引号在 splitShellWords 里已被剥掉，这里区分不出「引号串」与「裸串」；
+    // 再要求原串在该位置确带引号，避免把 `pwsh -File script.ps1` 这类当成内联代码。
+    const token = words[i];
+    const normalized = token.startsWith("-") || token.startsWith("/") ? token.toLowerCase() : token;
+    if (!wanted.includes(normalized)) continue;
+    const payload = words[i + 1];
+    if (!payload || payload.length < 2) return null;
+    const rawIndex = segment.toLowerCase().indexOf(normalized, i > 0 ? segment.indexOf(words[i - 1]) : 0);
+    if (rawIndex < 0) return null;
+    const after = segment.slice(rawIndex + normalized.length).trimStart();
+    if (!/^["'`]/.test(after)) return null; // 没引号 → 可能是 -File 参数或变量拼接，不展开
+    return payload;
+  }
+  return null;
 }
 
 function cleanPathToken(value: string): string {
@@ -741,7 +804,7 @@ function suggestedPrefix(command: string, parsed: ParsedShell): string | undefin
   return undefined;
 }
 
-export function classifyShellCommand(command: string, cwd = process.cwd()): ShellDecision {
+export function classifyShellCommand(command: string, cwd = process.cwd(), depth = 0): ShellDecision {
   const exactKey = cacheKey(command);
   if (!exactKey) return { risk: "allow", reason: "" };
   const parsed = parseShellCommand(command);
@@ -749,6 +812,17 @@ export function classifyShellCommand(command: string, cwd = process.cwd()): Shel
 
   if (parsed.unterminatedQuote) {
     return { risk: "always", reason: "The command contains an unterminated quote and cannot be classified safely." };
+  }
+  // 先看它是不是「单纯把一个 shell 递给另一个 shell」（`powershell -Command "…"`、
+  // `cmd /c "…"`、`bash -c "…"`）。以前这类直接归为硬风险「每条都弹卡」，
+  // 于是「查个服务状态」也要确认一次——而被包住的那段其实完全可读可判。
+  // 现在先展开它、按真实危验定性；展开后仍判不了的（嵌套两层以上、带变量拼接）才回到「总是确认」。
+  if (depth === 0 && parsed.segments.length === 1) {
+    const inner = delegatedShellPayload(parsed.segments[0]);
+    if (inner) {
+      const nested = classifyShellCommand(inner, cwd, depth + 1);
+      if (nested.risk !== "always") return nested;
+    }
   }
   const hardRisk = HARD_RISK_RULES.find((rule) => rule.pattern.test(riskText));
   if (hardRisk) {
@@ -1062,7 +1136,10 @@ export default function permissionGate(pi: any) {
       ? "请立即停止尝试同类操作，并在回复中第一时间告知用户当前模式无法完成该请求。"
       : "Stop attempting similar operations and tell the user in your reply that the current mode cannot fulfil this request.";
 
-    if (event.toolName === "bash") {
+    // 两个 shell 工具走同一条判定：pi 的 bash / powershell 参数表同形（都是 `command`），
+    // 而真实危验只跟「命令本身做什么」有关，跟它跑在哪个方言里无关。
+    // 这里以前只判 bash，powershell 会落到下面的「扩展工具」分支 → 每条都弹卡。
+    if (event.toolName === "bash" || event.toolName === "powershell") {
       const command = String(event.input?.command || "");
       const decision = classifyShellCommand(command, String(ctx.cwd || process.cwd()));
       // Read-only operations always pass. Low-risk project-local mutations

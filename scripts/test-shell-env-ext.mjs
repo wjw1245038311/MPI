@@ -77,11 +77,13 @@ const { handler } = harness();
   assert.ok(p.includes("os: Windows 11 (10.0.26200) x64"));
   assert.ok(p.includes("cwd: E:\\MyWorkspace\\Code\\MPI"));
   assert.ok(p.includes("shell_source: settings"));
-  // Policy: the observed failure mode (PowerShell cmdlets inside bash) is banned.
-  assert.ok(/禁止调用 powershell/.test(p), "bash policy must forbid powershell");
+  // Policy：以前是「禁止 powershell」，现在是「分工具」——两者都在，但不能在 bash 里套。
+  assert.ok(/powershell/.test(p) && /bash 里套/.test(p), "bash policy must route PowerShell to its own tool");
+  assert.ok(/主 shell/.test(p), "bash 仍要被告知它是主 shell（否则模型会拿 powershell 当默认）");
   assert.ok(p.includes("POSIX 形式"), "bash policy must explain POSIX paths");
+  // -LiteralPath 只属于 PowerShell 会话的策略，bash 会话不该拿到整套 PS 写法指引。
   assert.ok(!p.includes("-LiteralPath"), "bash session must not get the PowerShell policy");
-  ok("bash 会话：注入 environment_context + Git Bash policy，shell_path 与输入一致");
+  ok("bash 会话：注入 environment_context + 分工具的 shell policy，shell_path 与输入一致");
 }
 
 // --- 路径示例跟着本机盘符走（设备字面量泄漏审计，minibox 2026-11-26）------
@@ -181,14 +183,19 @@ const { handler } = harness();
   ok("工具集已正确时不产生多余 setActiveTools 调用");
 }
 
-// --- bash session cleans up a stray powershell entry -------------------------
+// --- bash 会话不再摘掉 powershell（两个 shell 都在）---------------------
 {
   const info = { kind: "bash", path: "E:\\Git\\bin\\bash.exe" };
   const h = harness({ activeTools: ["read", "bash", "powershell", "edit", "write"] });
   withEnv(JSON.stringify(info), () => h.handler(event(), {}));
-  assert.equal(h.calls.length, 1);
-  assert.deepEqual(h.active(), ["read", "bash", "edit", "write"]);
-  ok("bash 会话移除被误开启的 powershell 工具");
+  assert.equal(h.calls.length, 0, "两个 shell 都在时不动工具集（每轮都调会让它成为无噪声源）");
+  assert.deepEqual(h.active(), ["read", "bash", "powershell", "edit", "write"]);
+
+  // powershell **不在** pi 的默认工具集里，所以「不屏蔽」只做了一半：必须显式补上。
+  const h2 = harness({ activeTools: ["read", "bash", "edit", "write"] });
+  withEnv(JSON.stringify(info), () => h2.handler(event(), {}));
+  assert.deepEqual(h2.active(), ["read", "bash", "edit", "write", "powershell"], "缺少时必须补上 powershell");
+  ok("bash 会话保证 bash + powershell 同时可用，且已可用时不重复 setActiveTools");
 }
 
 // --- older pi runtime without setActiveTools must not break -------------------

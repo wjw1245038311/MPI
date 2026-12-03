@@ -98,15 +98,22 @@ function posixPathBullet(info: ShellInfo): string {
   return `- 路径用 POSIX 形式：本机盘符 ${drive}: 对应挂载点 /${lower}，即 \`${drive}:\\dir\\file\` → \`/${lower}/dir/file\`，用 \`cd /${lower}/...\` 而不是 \`cd ${drive}:\\...\` —— use POSIX paths.`;
 }
 
-/** Git Bash policy: the observed failure mode is the model reaching for
- * PowerShell cmdlets, so the first two bullets are prohibitions. */
+/**
+ * Git Bash 会话的策略。
+ *
+ * 2026-12-03 改：以前前两条都是「禁止 PowerShell」——那时会话里只有一个 shell 工具，
+ * 不禁止就会看到模型在 bash 里嵌 `powershell -Command "…"`（编码乱码、引号被两层
+ * 解析吞掉、权限门每条弹卡）。现在 `powershell` 是一等工具（权限门会分类它的命令，
+ * 只读不弹卡），所以改成**分流指引**而不是禁止。
+ * 「不要在 bash 里嵌 powershell」仍然保留，只是现在的意思是：请用 `powershell` 工具。
+ */
 function bashPolicy(info: ShellInfo): string {
   return [
-    "- 本会话唯一的 shell 是 Git Bash（POSIX bash），不是 PowerShell —— the only shell in this session is Git Bash (POSIX bash), NOT PowerShell.",
-    "- 禁止调用 powershell / pwsh / cmd，也不要写 PowerShell 写法（Get-ChildItem、Get-Process、Get-CimInstance、Select-String、Select-Object、$env:、Remove-Item 等）—— never invoke powershell.exe / pwsh / cmd and never write PowerShell cmdlets.",
+    "- `bash` 工具跑的是 Git Bash（POSIX bash），它是本会话的**主 shell**：文件、代码、git、构建、脚本一律用它。",
+    "- PowerShell 只能通过 `powershell` 工具跑：**不要**在 bash 里套 `powershell -Command …` / `cmd /c …`（嵌套 shell 会带来编码乱码与引号吞字）。",
+    "- 需要 Windows 原生对象时直接改用 `powershell` 工具，不需要先征求同意：服务（Get-Service）、计划任务（Get-ScheduledTask）、注册表（Get-ItemProperty HKLM:…）、CIM/WMI（Get-CimInstance Win32_*）、Hyper-V 与 WSL 开关都属于这一类。在那里用 Windows 路径写法与 PowerShell 原生 cmdlet，不要用 /x/ 挂载点。",
     posixPathBullet(info),
-    "- 文件/进程操作使用 bash 等价命令：ls / find / rg（grep）/ cat / head / tail / sed / stat / cp / mv / rm / mkdir / touch / which / tasklist / taskkill —— use these bash equivalents.",
-    "- 需要 Windows 原生能力（服务、注册表、计划任务、WMI、Hyper-V、WSL 开关）时：先用一句话说明该能力需要 PowerShell 并让用户决定，不要用 bash 去拼 PowerShell 调用 —— for Windows-native capabilities, tell the user first and let them decide.",
+    "- 文件/进程操作在 bash 里用 POSIX 工具：ls / find / rg（grep）/ cat / head / tail / sed / stat / cp / mv / rm / mkdir / touch / which —— 不要为了「这是 Windows」就写成 PowerShell 语法（Get-ChildItem、Select-String、$env:、Remove-Item 等）。",
   ].join("\n");
 }
 
@@ -119,7 +126,7 @@ function powershellPolicy(info: ShellInfo): string {
     ? `（本机为 ${drive}: 盘，用盘符与反斜杠，不要用 /x/ 挂载点）`
     : "（带盘符的反斜杠路径，不要用 POSIX 挂载点）";
   return [
-    "- 本会话唯一的 shell 是 PowerShell（pwsh），系统里没有可用的 bash —— the only shell in this session is PowerShell; no bash is available.",
+    "- 本会话没有可用的 bash，命令一律走 `powershell` 工具 —— no usable bash in this session; run everything through the `powershell` tool.",
     "- 不要调用 bash / sh / wsl bash —— never invoke bash, sh or WSL bash.",
     `- 命令用 PowerShell 原生写法，路径用 Windows 形式${pathHint} —— use native cmdlets and Windows paths.`,
   "- 文件操作优先用原生 cmdlet 并带 `-LiteralPath`（路径含空格或通配符时尤其重要）：Get-ChildItem / Get-Content / Set-Content / Copy-Item / Move-Item / Remove-Item / Test-Path —— prefer native cmdlets with -LiteralPath.",
@@ -163,18 +170,18 @@ export default function mpiShellEnv(pi: ExtensionAPI) {
 }
 
 /**
- * Keep the active tool set matching the shell this session actually has.
+ * 让可见工具集与这台机器上真实可用的 shell 一致。
  *
- * The bash session is already pinned at spawn time (`--exclude-tools
- * powershell`), but the PowerShell fallback cannot be expressed as a spawn flag
- * without `--tools` — and `--tools` is a strict allowlist over built-in *and*
- * extension/custom tools, which would silently disable MPI's own bridges
- * (mpi_todo_*, mode switch). So the no-bash session arrives with
- * the default tool set and this hook swaps `bash` for `powershell` instead.
+ * 2026-12-03 起：**bash 可用时两个 shell 工具都留着**（以前是 bash 会话用
+ * `--exclude-tools powershell` 把 powershell 藏掉）。现在唯一必要的一件事是：
+ * 这台机器没 bash 时不要把 `bash` 递给它——否则模型调一个必定报错的工具，
+ * 报错信息（`No bash shell found`）对用户没有任何意义。
  *
- * Feature-checked exactly like mpi-taskmode-ext: an older pi runtime without
- * setActiveTools simply skips it, and the model still gets an accurate
- * environment block.
+ * 为什么不用 spawn 参数表达：`--tools` 是连扩展工具一起算的严格白名单，会把
+ * MPI 自己的桥（mpi_todo_* / 模式切换）一起关掉。所以这个兼容处理只能在运行时做。
+ *
+ * 能力探测与 mpi-taskmode-ext 同构：不支持 setActiveTools 的旧 pi 运行时直接跳过，
+ * 模型仍然会拿到准确的环境声明。
  */
 function reconcileShellTools(pi: ExtensionAPI, kind: ShellInfo["kind"]): void {
   const api = pi as unknown as {
@@ -185,14 +192,15 @@ function reconcileShellTools(pi: ExtensionAPI, kind: ShellInfo["kind"]): void {
   try {
     const active = api.getActiveTools();
     if (!Array.isArray(active)) return;
-    const want = kind === "bash" ? "bash" : "powershell";
-    const unwanted = kind === "bash" ? "powershell" : "bash";
-    const needsChange = !active.includes(want) || active.includes(unwanted);
-    if (!needsChange) return;
     // Preserve every other entry (extension tools included) — a bare
     // setActiveTools([...]) list would drop them.
-    const next = active.filter((name) => name !== unwanted);
-    if (!next.includes(want)) next.push(want);
+    let next = kind === "bash" ? [...active] : active.filter((name) => name !== "bash");
+    // powershell **不在** pi 的默认工具集里（DEFAULT_TOOL_NAMES = read/bash/edit/write），
+    // 所以「不屏蔽」并不等于「两个都在」，而零 bash 会话甚至会一个 shell 工具都没有。
+    // 两种情形都要显式补上。不用 `--tools +powershell`：那个 `+` 修饰只作用于
+    // settings.defaultTools，而且我们本来就要在这里摘掉跑不了的 bash，一并做掉不会漂。
+    if (!next.includes("powershell")) next = [...next, "powershell"];
+    if (next.length === active.length && next.every((name, index) => name === active[index])) return;
     api.setActiveTools(next);
   } catch {
     // Tool visibility is best-effort; never break the agent loop over it.

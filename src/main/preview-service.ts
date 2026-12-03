@@ -1,7 +1,9 @@
 import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import XLSX from "xlsx";
-import { pdfViewerUrl } from "./pdf-viewer-url";
+import { pdfViewerUrl } from "./pdf-viewer-url.ts";
+import { ALL_AUDIO_EXTS, ALL_VIDEO_EXTS, BROWSER_AUDIO_EXTS, BROWSER_VIDEO_EXTS, mediaMimeFor } from "./media-kinds.ts";
+import { mediaViewerUrl } from "./media-url.ts";
 
 /**
  * Reads a file and returns a renderer-friendly preview payload. Heavy parsing
@@ -20,11 +22,14 @@ export type PreviewPayload = {
     | "markdown"
     | "html"
     | "image"
+    | "video"
+    | "audio"
     | "docx"
     | "xlsx"
     | "pptx"
     | "pdf"
     | "unsupported"
+    | "mediaunsupported"
     | "toobig"
     | "missing";
   mime?: string;
@@ -36,6 +41,10 @@ export type PreviewPayload = {
   previewUrl?: string;
   /** mpipdf:// URL for the native Chromium PDF viewer (Electron ships it). */
   pdfUrl?: string;
+  /** mpimedia:// 播放地址（video / audio）。支持 Range，拖进度条不重下。 */
+  mediaUrl?: string;
+  /** 能否在浏览器里直接播（false = 容器格式不支持，需转码）。 */
+  playable?: boolean;
 };
 
 const TEXT_EXTS: Record<string, string> = {
@@ -158,6 +167,27 @@ export function readPreview(absPath: string): PreviewPayload {
   }
   if (st.isDirectory()) return { ...base, kind: "unsupported", message: "This is a folder" };
   base.size = st.size;
+
+  // 视频 / 音频：**不进 base64**（几百 MB 会把 IPC 和渲染层都卡住），
+  // 只给一个支持 Range 的 mpimedia:// 播放地址；能否直插播由白名单决定。
+  if (BROWSER_VIDEO_EXTS.has(ext) || BROWSER_AUDIO_EXTS.has(ext)) {
+    return {
+      ...base,
+      kind: BROWSER_VIDEO_EXTS.has(ext) ? "video" : "audio",
+      mime: mediaMimeFor(absPath),
+      mediaUrl: mediaViewerUrl(absPath),
+      playable: true,
+    };
+  }
+  // 其它视频容器（mkv/avi/flv/wmv/rmvb…）：播放器不支持，要明说而不是黑屏。
+  if (ALL_VIDEO_EXTS.has(ext) || ALL_AUDIO_EXTS.has(ext)) {
+    return {
+      ...base,
+      kind: "mediaunsupported",
+      mime: mediaMimeFor(absPath),
+      message: `container ${ext.slice(1).toUpperCase()} is not playable in the built-in player`,
+    };
+  }
 
   // images
   if (ext in IMAGE_EXTS && ext !== ".svg") {

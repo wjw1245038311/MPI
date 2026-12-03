@@ -1442,6 +1442,8 @@ function CompactionDivider({
   const setEarlierOpen = (open: boolean) => useStore.getState().setEarlierExpanded(threadId, open);
   const hasSessionFile = useStore((s) => !!s.threads[threadId]?.sessionFile);
   const zh = language === "zh";
+  // 会话 cwd：压缩摘要里的相对路径/图片也要能解析（与正常消息一致）。
+  const cwd = useStore((s) => s.threads[threadId]?.cwd || "");
   const first = group.items[0];
   const summaryText = first?.text || "";
   const isBranchSummary = first?.customType === "branchSummary";
@@ -1474,7 +1476,7 @@ function CompactionDivider({
               {groupMessages(earlier.views).map((g) =>
                 g.role === "compaction" ? (
                   // 更早段里的旧压缩摘要：简单分隔 + 可折叠正文，不再嵌套展开入口。
-                  <OldCompactionSummary key={g.key} group={g} language={language} />
+                  <OldCompactionSummary key={g.key} group={g} language={language} cwd={cwd} />
                 ) : (
                   <MessageGroup
                     key={g.key}
@@ -1514,7 +1516,7 @@ function CompactionDivider({
       </div>
       {summaryOpen && summaryText && (
         <div className="compaction-summary">
-          <Markdown text={summaryText} />
+          <Markdown text={summaryText} cwd={cwd} />
         </div>
       )}
     </div>
@@ -1522,7 +1524,7 @@ function CompactionDivider({
 }
 
 /** 「更早的对话」段内的旧压缩摘要（只读、可折叠，无展开入口）。 */
-function OldCompactionSummary({ group, language }: { group: MsgGroup; language: "en" | "zh" }) {
+function OldCompactionSummary({ group, language, cwd }: { group: MsgGroup; language: "en" | "zh"; cwd?: string }) {
   const [open, setOpen] = useState(false);
   const zh = language === "zh";
   const text = group.items[0]?.text || "";
@@ -1538,7 +1540,7 @@ function OldCompactionSummary({ group, language }: { group: MsgGroup; language: 
       </div>
       {open && text && (
         <div className="compaction-summary">
-          <Markdown text={text} />
+          <Markdown text={text} cwd={cwd} />
         </div>
       )}
     </div>
@@ -1920,7 +1922,7 @@ function MessageGroupInner({
     return (
       <div className={`msg custom${searchClass(m.key)}`} data-message-key={m.key}>
         <div className="msg-body">
-          <Markdown text={m.text || ""} containerRef={customMarkRef} />
+          <Markdown text={m.text || ""} containerRef={customMarkRef} cwd={cwd} />
         </div>
       </div>
     );
@@ -2635,6 +2637,8 @@ function BlockView({
   /** Stable "messageKey:index" key for cross-remount expand-state persistence. */
   expandKey?: string;
 }) {
+  // 会话 cwd：正文里的相对路径/图片、行内代码路径都按它拼绝对路径。
+  const cwd = useStore((s) => s.threads[threadId]?.cwd || "");
   // 这条消息是被自动重试（choices 格式修正）代替的那条：它自己的「未渲染成面板」
   // 提示要收起来——重试成功后会出面板，两条提示同时出现等于告诉用户「还没修好」。
   const choiceRetryFromKey = useStore((s) => (s.activeThreadId ? s.threads[s.activeThreadId]?.choiceRetryFromKey : undefined));
@@ -2694,7 +2698,7 @@ function BlockView({
       const before = blockText.slice(0, streamingChoiceAt);
       return (
         <div ref={markRef}>
-          {before.trim() ? <Markdown text={before} noCache /> : null}
+          {before.trim() ? <Markdown text={before} noCache cwd={cwd} /> : null}
           <div className="choice-streaming-note">{language === "zh" ? "正在生成选项…" : "Building options…"}</div>
         </div>
       );
@@ -2705,7 +2709,7 @@ function BlockView({
       // 流式中的文本每个 tick 都在变：noCache，避免中间态污染 markdown 解析缓存
       return (
         <>
-          <Markdown text={blockText} containerRef={markRef} noCache={streaming} />
+          <Markdown text={blockText} containerRef={markRef} noCache={streaming} cwd={cwd} />
           {fileCards}
         </>
       );
@@ -2724,20 +2728,20 @@ function BlockView({
             // choices 围栏解析失败（JSON 非法 / 围栏写坏 / 结构不符）→ 按普通代码块
             // 显示，并按具体原因给一行提示（原文已入诊断日志）。
             <div key={`m${index}`}>
-              <Markdown text={seg.text} />
+              <Markdown text={seg.text} cwd={cwd} />
               {choiceRetryFromKey === messageKey ? null : (
                 <div className="choice-fence-warn">{choiceFenceWarnText(seg.reason, language)}</div>
               )}
             </div>
           ) : (
-            <Markdown key={`m${index}`} text={seg.text} />
+            <Markdown key={`m${index}`} text={seg.text} cwd={cwd} />
           ),
         )}
         {fileCards}
       </div>
     );
   }
-  if (block.type === "thinking") return <Thinking text={block.thinking} language={language} expandKey={expandKey} noCache={streaming} />;
+  if (block.type === "thinking") return <Thinking text={block.thinking} language={language} expandKey={expandKey} noCache={streaming} cwd={cwd} />;
   const run = toolRuns[block.id] || (block.contentIndex === undefined ? undefined : Object.values(toolRuns).find((candidate) => candidate.contentIndex === block.contentIndex));
   const name = effectiveToolName(block.name, run);
   // Plan-choice calls render as a compact option card instead of raw JSON.
@@ -2906,7 +2910,20 @@ const HtmlReferenceCard = memo(function HtmlReferenceCard({
 
 // 展开状态经 lib/expand-state 持久化（key = 消息 key:块序号）：dev HMR 替换本
 // 模块会重挂整棵聊天树，已展开的块从 Map 恢复、不被折回。
-const Thinking = memo(function Thinking({ text, language, expandKey, noCache }: { text: string; language: "en" | "zh"; expandKey?: string; noCache?: boolean }) {
+const Thinking = memo(function Thinking({
+  text,
+  language,
+  expandKey,
+  noCache,
+  cwd,
+}: {
+  text: string;
+  language: "en" | "zh";
+  expandKey?: string;
+  noCache?: boolean;
+  /** 会话 cwd：思考过程里出现的产物路径也要能点开。 */
+  cwd?: string;
+}) {
   // 展开状态存模块级 Map（lib/expand-state）：HMR/重挂载后恢复，不再被折叠回去。
   const [open, setOpen] = useState(() => (expandKey ? getExpandState(expandKey) : undefined) ?? false);
   const toggle = () => {
@@ -2925,7 +2942,7 @@ const Thinking = memo(function Thinking({ text, language, expandKey, noCache }: 
       </button>
       {open && (
         <div className="thinking-body">
-          <Markdown text={displayText} noCache={noCache} />
+          <Markdown text={displayText} noCache={noCache} cwd={cwd} />
         </div>
       )}
     </div>

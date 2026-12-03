@@ -564,6 +564,8 @@ function previewKindLabel(payload: any): string {
   if (payload.kind === "pdf") return "PDF";
   if (payload.kind === "markdown") return "MARKDOWN";
   if (payload.kind === "image") return "IMAGE";
+  if (payload.kind === "video") return "VIDEO";
+  if (payload.kind === "audio") return "AUDIO";
   return (payload.lang || payload.ext?.slice(1) || "FILE").toUpperCase();
 }
 
@@ -594,8 +596,8 @@ export function PreviewBody({
         {language === "zh" ? "从左侧文件树选择文件进行预览。" : "Select a file from the sidebar to preview it."}
         <br />
         {language === "zh"
-          ? "支持代码、Markdown、HTML、图片、Word、Excel、PowerPoint 和 PDF。"
-          : "Supports code, Markdown, HTML, images, Word, Excel, PowerPoint, and PDF."}
+          ? "支持代码、Markdown、HTML、图片、音视频、Word、Excel、PowerPoint 和 PDF。"
+          : "Supports code, Markdown, HTML, images, audio/video, Word, Excel, PowerPoint, and PDF."}
       </div>
     );
   }
@@ -628,6 +630,18 @@ export function PreviewBody({
       );
     case "image":
       return <div className="pv-img"><img src={`data:${payload.mime};base64,${payload.base64}`} alt={payload.name} /></div>;
+    case "video":
+      return <MediaPreview url={payload.mediaUrl} name={payload.name} kind="video" language={language} />;
+    case "audio":
+      return <MediaPreview url={payload.mediaUrl} name={payload.name} kind="audio" language={language} />;
+    case "mediaunsupported":
+      return (
+        <div className="pv-unsupported">
+          {language === "zh"
+            ? `内置播放器不支持 ${String(payload.ext || "").slice(1).toUpperCase()} 格式（浏览器无法解码该容器）。用系统默认播放器打开，或先转成 MP4 / WebM。`
+            : `The built-in player cannot decode ${String(payload.ext || "").slice(1).toUpperCase()} (the browser does not support that container). Open it with the system player, or convert to MP4 / WebM.`}
+        </div>
+      );
     case "docx":
       return <DocxPreview base64={payload.base64} />;
     case "xlsx":
@@ -643,6 +657,124 @@ export function PreviewBody({
     default:
       return <div className="pv-unsupported">{payload.message ? translateUiText(payload.message, language as "en" | "zh") : language === "zh" ? "暂不支持预览该格式。" : "Preview is not available for this format."}</div>;
   }
+}
+
+/**
+ * 预览栏里的视频 / 音频。
+ *
+ * 为什么要有超时态（对标 WorkBuddy 的 VideoPreview）：Chromium 对不支持的编码不会
+ * 报 `error`，而是卡在「正在加载」永远不动（典型：H.265 / 某些 MOV）。只靠 onError
+ * 会让用户盯着一个黑框，所以 metadata 等了 20s 就主动报「加载超时」并给重试。
+ */
+function MediaPreview({
+  url,
+  name,
+  kind,
+  language,
+}: {
+  url?: string;
+  name: string;
+  kind: "video" | "audio";
+  language: string;
+}) {
+  const [status, setStatus] = useState<"loading" | "ready" | "error" | "timeout">("loading");
+  const [attempt, setAttempt] = useState(0);
+  const zh = language === "zh";
+  const ref = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
+  const timerRef = useRef<number | null>(null);
+
+  const clearTimer = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    setStatus("loading");
+    clearTimer();
+    timerRef.current = window.setTimeout(() => {
+      const el = ref.current;
+      if ((el?.readyState ?? 0) < 1) setStatus("timeout");
+    }, 20000);
+    return () => {
+      clearTimer();
+      ref.current?.pause();
+    };
+  }, [url, attempt]);
+
+  const retry = () => {
+    setAttempt((n) => n + 1);
+  };
+
+  if (!url) {
+    return <div className="pv-unsupported">{zh ? "无法读取这个媒体文件。" : "This media file could not be read."}</div>;
+  }
+
+  if (status === "error" || status === "timeout") {
+    return (
+      <div className="pv-media-error">
+        <div className="pv-media-error-title">
+          {status === "timeout" ? (zh ? "加载超时" : "Loading timed out") : zh ? "无法播放" : "Cannot play this file"}
+        </div>
+        <div className="pv-media-error-desc">
+          {status === "timeout"
+            ? zh
+              ? "文件可能很大，或编码不被内置播放器支持（如 H.265）。"
+              : "The file may be large, or its codec is not supported by the built-in player (e.g. H.265)."
+            : zh
+              ? "内置播放器无法解码这个文件，可改用系统播放器打开。"
+              : "The built-in player cannot decode this file; try opening it with the system player."}
+        </div>
+        <button type="button" className="pv-media-retry" onClick={retry}>
+          {zh ? "重试" : "Retry"}
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className={`pv-media pv-media-${kind}`}>
+      {kind === "video" ? (
+        <video
+          key={attempt}
+          ref={ref as React.RefObject<HTMLVideoElement>}
+          className="pv-media-player"
+          src={url}
+          controls
+          playsInline
+          preload="metadata"
+          onLoadedMetadata={() => {
+            clearTimer();
+            setStatus("ready");
+          }}
+          onError={() => {
+            clearTimer();
+            setStatus("error");
+          }}
+        />
+      ) : (
+        <audio
+          key={attempt}
+          ref={ref as React.RefObject<HTMLAudioElement>}
+          className="pv-media-player"
+          src={url}
+          controls
+          preload="metadata"
+          onLoadedMetadata={() => {
+            clearTimer();
+            setStatus("ready");
+          }}
+          onError={() => {
+            clearTimer();
+            setStatus("error");
+          }}
+        />
+      )}
+      <div className="pv-media-name" title={name}>{name}</div>
+      {status === "loading" && <div className="pv-media-loading">{zh ? "正在加载…" : "Loading…"}</div>}
+    </div>
+  );
 }
 
 function CodePreview({

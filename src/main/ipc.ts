@@ -7131,12 +7131,47 @@ function remoteSafeEventValue(value: unknown, depth = 0, maskPaths = true): unkn
       return false;
     }
   });
+  /**
+   * 批量探测对话里出现的路径（「裸路径变链接」的守卫）。
+   *
+   * 为什么要批量：一段回复里可能有十几个候选，逐个 IPC 会让流式渲染抖动；这里一次
+   * 最多收 200 条、每条只做 statSync（不读内容），返回 `{ path: "file" | "dir" }`，
+   * 查不到的键直接不出现——渲染层据此决定「变链接还是保持原文」。
+   * 路径由渲染层归一化（lib/chat-path.ts），这里只负责真实性判断，不做安全拦截：
+   * 判存在不等于可以打开，打开动作各自还有自己的入口校验。
+   */
+  ipcMain.handle("app:statPaths", (_e, paths: unknown) => {
+    const out: Record<string, "file" | "dir"> = {};
+    if (!Array.isArray(paths)) return out;
+    for (const raw of paths.slice(0, 200)) {
+      if (typeof raw !== "string" || !raw || raw.length > 4096) continue;
+      if (Object.hasOwn(out, raw)) continue;
+      try {
+        const st = statSync(raw);
+        out[raw] = st.isDirectory() ? "dir" : "file";
+      } catch {
+        /* 不存在 / 无权访问 → 不出现，渲染层保持原文 */
+      }
+    }
+    return out;
+  });
   // Small images embedded in Markdown previews (relative ![](img/x.png)).
   // Capped so a huge file referenced from some README can't bloat the renderer.
   const MD_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
-  ipcMain.handle("app:readImageForMd", (_e, absPath: string) => {
+  /**
+   * `readImageForMd` 的前置归一化：Git Bash 挂载点 `/e/...` 与带引号的路径都要能读。
+   * 对话里模型给的图片路径两种写法都常见。
+   */
+  const normalizeImagePath = (raw: string): string => {
+    const value = raw.trim().replace(/^["']+|["']+$/g, "");
+    const msys = value.match(/^\/([a-zA-Z])\/(.*)$/);
+    if (msys) return `${msys[1].toUpperCase()}:/${msys[2]}`;
+    return value;
+  };
+  ipcMain.handle("app:readImageForMd", (_e, rawPath: string) => {
     try {
-      if (typeof absPath !== "string" || !absPath) return null;
+      if (typeof rawPath !== "string" || !rawPath) return null;
+      const absPath = normalizeImagePath(rawPath);
       const st = statSync(absPath);
       if (!st.isFile() || st.size > MD_IMAGE_MAX_BYTES) return null;
       const mime = IMAGE_EXTS[extname(absPath).toLowerCase()];
