@@ -4,6 +4,9 @@
  * 纯函数模块：不依赖 store / window / React，可被 node 直接 import 做断言
  * （见 scripts/test-widget-fence.mjs）。方案见 docs/MESSAGE-WIDGET-PLAN.md §4.1。
  *
+ * 放在 src/shared 的原因：桌面渲染层与手机端 PWA 必须用**同一份**围栏语义，
+ * 否则「桌面认得出的面板手机上变成代码块」这类漂移要靠人肉眼发现。
+ *
  * 两种围栏形态：
  *   ```widget            裸 HTML
  *   ```show-widget       JSON { title, widget_code, loading_messages[] }

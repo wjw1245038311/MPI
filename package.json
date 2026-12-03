@@ -197,7 +197,9 @@
     "test:widget-panel": "electron scripts/test-widget-panel.cjs",
     "test:widget-p1": "electron scripts/test-widget-p1.cjs",
     "test:widget-p2": "electron scripts/test-widget-p2.cjs",
-    "test:widget-p4": "electron scripts/test-widget-p4.cjs"
+    "test:widget-p4": "electron scripts/test-widget-p4.cjs",
+    "test:pwa-widget": "node --experimental-transform-types scripts/test-pwa-widget.mjs",
+    "test:pwa-widget-srcdoc": "electron scripts/test-pwa-widget-srcdoc.cjs"
   },
   "dependencies": {
     "@larksuiteoapi/node-sdk": "^1.73.3",

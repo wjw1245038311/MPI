@@ -28,23 +28,28 @@ protocol.registerSchemesAsPrivileged([
 // 从实现里抽 CSP 与骨架，保证测的就是线上那份
 function fromImpl() {
   // 源文件可能是 CRLF：先去 CR，否则截断点会落在 \r 上留下孤立回车
-  const rawSrc = fs.readFileSync(path.join(__dirname, "..", "src", "main", "widget-protocol.ts"), "utf8");
+  // 骨架在 src/shared/widget-sandbox.ts，CSP 在 src/shared/widget-csp.ts（两端共用）
+  const rawSrc = fs.readFileSync(path.join(__dirname, "..", "src", "shared", "widget-sandbox.ts"), "utf8");
   const src = rawSrc.split(String.fromCharCode(13)).join("");
-  const scriptStart = src.indexOf("const SANDBOX_SCRIPT = String.raw`");
-  if (scriptStart === -1) throw new Error("SANDBOX_SCRIPT not found");
-  const bodyStart = src.indexOf("`", scriptStart + "const SANDBOX_SCRIPT = String.raw".length) + 1;
+  const scriptStart = src.indexOf("export const WIDGET_SANDBOX_SCRIPT = String.raw`");
+  if (scriptStart === -1) throw new Error("SANDBOX_SCRIPT not found in widget-sandbox.ts");
+  const bodyStart = src.indexOf("`", scriptStart + "export const WIDGET_SANDBOX_SCRIPT = String.raw".length) + 1;
   const bodyEnd = src.indexOf("\n`;", bodyStart);
   if (bodyEnd === -1) throw new Error("SANDBOX_SCRIPT terminator not found");
-  const cspStart = src.indexOf("const CSP = [");
-  const cspEnd = src.indexOf("].join(\"; \");", cspStart);
-  if (cspStart === -1 || cspEnd === -1) throw new Error("CSP not found");
-  const cspLiteral = src.slice(cspStart + "const CSP = ".length, cspEnd + 1);
-  const hostsStart = src.indexOf("const CDN_HOSTS = ");
-  const hostsEnd = src.indexOf("];", hostsStart);
-  const hostsLiteral = src.slice(hostsStart + "const CDN_HOSTS = ".length, hostsEnd + 1);
+  const cspSrc = fs
+    .readFileSync(path.join(__dirname, "..", "src", "shared", "widget-csp.ts"), "utf8")
+    .split(String.fromCharCode(13))
+    .join("");
+  const cspStart = cspSrc.indexOf("export const WIDGET_CSP = [");
+  const cspEnd = cspSrc.indexOf("].join(\"; \");", cspStart);
+  if (cspStart === -1 || cspEnd === -1) throw new Error("CSP not found in widget-csp.ts");
+  const cspLiteral = cspSrc.slice(cspStart + "export const WIDGET_CSP = ".length, cspEnd + 1);
+  const hostsStart = cspSrc.indexOf("export const WIDGET_CDN_HOSTS = ");
+  const hostsEnd = cspSrc.indexOf("] as const", hostsStart);
+  const hostsLiteral = cspSrc.slice(hostsStart + "export const WIDGET_CDN_HOSTS = ".length, hostsEnd + 1);
   const CDN_HOSTS = JSON.parse(hostsLiteral);
   // eslint-disable-next-line no-new-func
-  const CSP = new Function("CDN_HOSTS", `return ${cspLiteral}.join("; ");`)(CDN_HOSTS);
+  const CSP = new Function("WIDGET_CDN_HOSTS", `return ${cspLiteral}.join("; ");`)(CDN_HOSTS);
   return { script: src.slice(bodyStart, bodyEnd), CSP, CDN_HOSTS };
 }
 

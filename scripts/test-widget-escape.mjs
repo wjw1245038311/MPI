@@ -1,10 +1,10 @@
 // 验证沙箱的 repairScriptTags：把转义写法的闭合标签还原。
-// 直接从 widget-protocol.ts 抽取函数源码，避免手抄出错。
+// 直接从 src/shared/widget-sandbox.ts 抽取函数源码，避免手抄出错。
 
 import fs from "node:fs";
 
 // 源码可能是 CRLF，先归一化换行再定位，否则 "\n  }\n" 匹配不到
-const src = fs.readFileSync("src/main/widget-protocol.ts", "utf8").replace(/\r\n/g, "\n");
+const src = fs.readFileSync("src/shared/widget-sandbox.ts", "utf8").replace(/\r\n/g, "\n");
 const start = src.indexOf("  function repairScriptTags(input) {");
 if (start === -1) throw new Error("repairScriptTags not found");
 const end = src.indexOf("\n  }\n", start) + 4;

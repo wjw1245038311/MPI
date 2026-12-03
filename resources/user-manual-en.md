@@ -424,6 +424,56 @@ Four built-ins:
 - **Custom modes**: the management modal lets you create modes and edit their parameters and instructions; instructions can be a block of text or point at an external markdown "spec" file, injected into the system prompt every turn while active (live; edit the file to update). Built-ins can be re-parameterized but not deleted.
 - Applying a mode sets the chosen parameters in one go; parameters set to "leave unchanged" keep the session's current value.
 
+### 6.9 Interactive panels in the conversation
+
+Sometimes the agent does more than write text: it places a **panel you can operate right inside the reply** — inputs, buttons, tables, charts. Enter numbers, click a button, and the result appears in place; no copying data out to another tool.
+
+How to use it:
+
+- Fill in what it asks, click what it offers, and the result shows up locally.
+- **A tall panel initially shows one screen only**; an "Expand" button appears in its header. Expand to see everything, "Collapse" to go back to one screen.
+- Header buttons: **Pane** (moves the panel to the right-hand preview pane, see 10.3) and **More** (View code / Copy code / Export as image / Save as HTML).
+
+> Panels work on the phone too, but the buttons sit elsewhere and the range is narrower: the header keeps only the title, expand/collapse and reload; view code, copy code and export as image move to a row **under the panel**. There is no "Pane" and no "Save as HTML", and images from your project are not shown. See 6.10.
+
+What the four "More" items do:
+
+| Item             | Effect                                                                  |
+| ---------------- | ----------------------------------------------------------------------- |
+| View code        | Shows the panel's source; click again to return to the panel.            |
+| Copy code        | Copies the source so you can paste it elsewhere or ask the agent to edit it. |
+| Export as image  | Saves a PNG, including charts drawn on a canvas.                         |
+| Save as HTML     | Saves a self-contained `.html` you can open by double-clicking.          |
+
+**What a panel can do**: form calculations, linked tables, SVG / canvas drawing, and loading public chart libraries such as ECharts from a CDN.
+
+**What a panel cannot do**:
+
+- **It cannot make network requests.** A panel that needs live data has to have that data written into it by the agent.
+- It cannot open popups or embed other pages.
+- It cannot read anything from MPI (sign-in state, files, other conversations).
+
+**Sending a result back to the composer**: some panel buttons **insert text into the composer** (they never send it for you), so you can add a sentence and send it yourself. For example, a panel that computes "L = 121.7 mm" can put that line into the composer with one click.
+
+Two boundaries worth knowing:
+
+- **Panel markers in your own messages are not rendered as panels** — you see the plain text. That is deliberate: content you paste in is never executed as a program.
+- **The copy moved to the preview pane is a snapshot**: editing its inputs there does not change the panel inside the conversation. They are two independent copies.
+
+### 6.10 Panels on the phone
+
+A panel on the phone is the same panel and works the same way (type a number, click a button, the result appears in place). Only the exits differ:
+
+| | Desktop | Phone |
+| --- | --- | --- |
+| View code / Copy code | "More" in the header | A row under the panel |
+| Export as image | Save dialog | Downloads to the phone (canvas charts included) |
+| Save as HTML | Available | Not available |
+| Preview pane | Available | Not available: tap the collapse arrow in the panel header and the panel stays in the conversation |
+| Local images from your project | Filled in automatically | Not shown (the phone cannot read files on your computer) |
+
+To carry a result back into the conversation, use the same **insert-into-composer** button; it only fills in the text, it never sends for you.
+
 ---
 
 ## 7. Voice System
@@ -546,6 +596,8 @@ The file tree is a lazy-loaded cache and only refreshes automatically after each
 - Close.
 
 Tab right-click menu (same as VS Code): Close, Close Others, Close All. The left edge is draggable to resize the preview width; double-click resets to default.
+
+Beyond opening files from disk, the preview pane can also host **interactive panels from the conversation** (see 6.9): the panel's "Pane" button moves it — along with its current contents — into the preview pane, so it stays available after newer messages push it out of view. That fits calculators and data tables you keep coming back to. Note that what lands here is a **snapshot**: changes made there do not flow back into the panel inside the conversation.
 
 ### 10.4 HTML element references (annotation mode)
 

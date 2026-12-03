@@ -14,7 +14,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../store";
 import { Archive, ChevronDown, ChevronRight, Close, Contract, Copy, Download, Expand, More, PanelRight, Refresh, Terminal } from "./icons";
-import type { WidgetFenceData } from "../lib/widget-fence";
+import type { WidgetFenceData } from "../../../shared/widget-fence";
 import { collectThemeVars, isDarkTheme } from "../lib/widget-theme";
 
 /** 收到 widget:resize 前的占位高度。 */

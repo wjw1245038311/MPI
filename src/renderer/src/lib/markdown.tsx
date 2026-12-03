@@ -2,7 +2,7 @@ import { memo, createContext, useContext, useEffect, useMemo, useState, type Rea
 import { renderMd } from "./md-pipeline";
 import { useStore } from "../store";
 import { WidgetPanel } from "../components/WidgetPanel";
-import { isWidgetFenceLang, parseWidgetFence } from "./widget-fence";
+import { isWidgetFenceLang, parseWidgetFence } from "../../../shared/widget-fence";
 
 function extractText(node: ReactNode): string {
   if (node == null || typeof node === "boolean") return "";

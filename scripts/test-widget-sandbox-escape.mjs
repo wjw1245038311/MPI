@@ -17,12 +17,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const SRC = path.join(HERE, "..", "src", "main", "widget-protocol.ts");
+const SRC = path.join(HERE, "..", "src", "shared", "widget-sandbox.ts");
 
 const raw = fs.readFileSync(SRC, "utf8");
 const src = raw.split(String.fromCharCode(13)).join(""); // 去 CR，兼容 CRLF
 
-const START = "const SANDBOX_SCRIPT = String.raw`";
+const START = "export const WIDGET_SANDBOX_SCRIPT = String.raw`";
 const s0 = src.indexOf(START);
 if (s0 === -1) {
   console.error("FAIL  找不到 SANDBOX_SCRIPT");

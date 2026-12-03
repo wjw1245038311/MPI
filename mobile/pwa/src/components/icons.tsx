@@ -126,3 +126,18 @@ export const Pin = (p: P) => (
     <path d="M12 13v7" />
   </svg>
 );
+
+/** 展开/收起用的下三角（面板头部）。 */
+export const ChevronDown = (p: P) => (
+  <svg {...base(p)}>
+    <path d="m6 9 6 6 6-6" />
+  </svg>
+);
+
+/** 复制（面板操作行）。 */
+export const Copy = (p: P) => (
+  <svg {...base(p)}>
+    <rect x="9" y="9" width="11" height="11" rx="2" />
+    <path d="M5 15V6a2 2 0 0 1 2-2h8" />
+  </svg>
+);

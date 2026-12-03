@@ -29,11 +29,11 @@ protocol.registerSchemesAsPrivileged([
 function loadSandboxScript() {
   // 源文件可能是 CRLF：先删掉单独的 \r，避免截断点落在 \r 上留下孤立回车
   // （js 源里写成两行很容易被写坏，所以用字符码，不写字面反斜杠）
-  const rawSrc = fs.readFileSync(path.join(__dirname, "..", "src", "main", "widget-protocol.ts"), "utf8");
+  const rawSrc = fs.readFileSync(path.join(__dirname, "..", "src", "shared", "widget-sandbox.ts"), "utf8");
   const src = rawSrc.split(String.fromCharCode(13)).join("");
-  const start = src.indexOf("const SANDBOX_SCRIPT = String.raw`");
-  if (start === -1) throw new Error("SANDBOX_SCRIPT not found in widget-protocol.ts");
-  const bodyStart = src.indexOf("`", start + "const SANDBOX_SCRIPT = String.raw".length) + 1;
+  const start = src.indexOf("export const WIDGET_SANDBOX_SCRIPT = String.raw`");
+  if (start === -1) throw new Error("SANDBOX_SCRIPT not found in widget-sandbox.ts");
+  const bodyStart = src.indexOf("`", start + "export const WIDGET_SANDBOX_SCRIPT = String.raw".length) + 1;
   const end = src.indexOf("\n`;", bodyStart);
   if (end === -1) throw new Error("SANDBOX_SCRIPT terminator not found");
   return src.slice(bodyStart, end);

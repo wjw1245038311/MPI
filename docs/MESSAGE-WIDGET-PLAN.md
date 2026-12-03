@@ -371,7 +371,7 @@ bash scripts/restart-dev.sh                         # 期望：构建成功 + �
 | 编号 | 缺什么 | 谁能提供 | 影响 |
 |---|---|---|---|
 | ~~P-4~~ | **已决策（2026-12-01）：只放 `script-src` 白名单（3 个 CDN），`connect-src` 保持 `none`** | 用户决策 | 见 §9.8 |
-| P-5 | 手机端是否同版支持（决定要不要同步改 `markdown-lite.ts`） | 产品决策 | N4 |
+| ~~P-5~~ | **已决策并实施（2026-12-03）：手机端 PWA 同版支持，含导出 PNG；安卓原生壳下一轮** | 用户决策 | 见 §9.10 |
 
 ### 自查说明
 
@@ -459,7 +459,8 @@ node_modules/electron/dist/electron.exe scripts/test-widget-panel.cjs     # 6 �
 
 ### 9.5 仍未做（P3 及以后）
 
-见 §1.2 的非目标：手机端 PWA 同版支持（P-5 待产品决策）。P-4 已于 §9.8 决策。
+手机端 PWA 已于 2026-12-03 同版支持（P-5，见 §9.10）。仍未做的是**安卓原生壳**
+（`mobile/app/`，Compose 渲染栈，与 PWA 不是同一份代码）——按用户 2026-12-03 的决定排在下一轮。
 
 ### 9.6 已知边界
 
@@ -519,5 +520,51 @@ node_modules/electron/dist/electron.exe scripts/test-widget-panel.cjs     # 6 �
 **教训**：骨架这类「被拼进 HTML 的 JS 字符串」，任何地方（含注释）都不能出现 `</script` 字面量。这类错误没有报错，只能靠静态断言拦住。同时，改动后**先跑一遍端到端脚本**再让人验收 —— 本次三个端到端脚本当场就红了（`ready: 0`），只是被发现得晚。
 
 ---
+
+### 9.10 P-5 实施：手机端 PWA 同版支持（2026-12-03）
+
+用户 2026-12-03 拍板：**先只做 PWA，安卓原生壳下一轮**；并且**不砍「导出为图片」**（明确要求手机端也能导出）。
+
+关键事实（`scripts/test-pwa-widget-srcdoc.cjs`，11 条断言全过，Electron 环境）：
+
+| 事实 | 桌面端 | 手机端 PWA |
+|---|---|---|
+| 承载方式 | `mpiwidget://` 自定义协议文档 | `iframe srcdoc` |
+| 为什么不同 | 主窗口 CSP 无 `unsafe-eval`，srcdoc 会继承宿主策略 → `new Function` 被拒（`EvalError`） | PWA 页面**没有任何 CSP**（既无 `<meta>` 也没有响应头），srcdoc 里自带 `<meta CSP>` 即可放开 `unsafe-eval` |
+| 沙箱隔离 | `sandbox` 无 `allow-same-origin` | 同上（实测宿主读 DOM 抛错） |
+| CSP / 骨架 | 各自一份 | **同一份**（`src/shared/widget-csp.ts` + `widget-sandbox.ts`，`mobile/shared/` 逐字副本由 `test:pwa-shared` 守护） |
+
+**为什么抽到 `src/shared/`**：骨架有 600 行，按 `String.raw` 保存（含 `'<\/script'` 字面量，见 §9.9）。
+两端各抄一份的话，漂移的表现是「某个面板手机上白屏但桌面正常」，排查成本极高。
+现在手机端不再需要「桌面骨架 → 手抄一份」这条路，`test:pwa-shared` 直接逐字节比对。
+
+| 端口差异 | 说明 |
+|---|---|
+| 预览栏 | 手机没有常驻侧栏，**不提供**；面板「收起」后仍在对话里 |
+| 保存为 HTML | **不提供**：手机浏览器下载通道只留图片（用户明确要求的是「导出图」） |
+| 导出为图片 | **保留**：沙箱内合成 PNG → `dataUrl` → 宿主 `<a download>` |
+| 本地图片兜底 | **不做**：面板里的相对路径指向主机磁盘，要救就得把路径发回中继按需取文件——多一条外发通路，收益有限 |
+| 头部按钮 | 桌面 6 个收成「预览栏 + 更多」；手机改**头部只留标题 / 展开 / 重载**，查看代码·复制·导出放底部操作行（412px 宽放不下） |
+| 高度裁剪线 | 桌面 = 可视高 55%（上限 720）；手机 = 可视高 50%（上限 520） |
+
+**流式规则与桌面端一致、与 choices 不同**：面板在流式中就渲染（走 `widget:update` 只 patch DOM，不跑脚本），
+这样用户能看到它边写边长、且已填的输入不被冲掉。choices 仍要等定稿（流式中的 choices 常是重试轮的误写）。
+`withChoiceSegments` 因此不能再在 `finalized=false` 时整段原样返回，要先挑出面板段。
+
+**踩到同一个坑两次**：给 `src/shared/widget-sandbox.ts` 写文件头注释时直接写了字面 `</script`，
+而该文件会被「抽出来拼进 script 标签」的脚本整段读取 —— 注释同样是字符串的一部分，
+于是测试页的宿主 `<script>` 被提前闭合，报 `Script failed to execute` 而不是面板报错。
+修法：注释里也一律写 `<\/script`。§9.9 的静态断言只覆盖脚本体、**覆盖不到文件头注释**，
+这次是靠端到端脚本立刻红了才发现的。
+
+验收：
+
+```bash
+npm run test:pwa-widget           # 10 断言：解析层（流式渲染 / 退回代码块 / 与 choices 互斥）
+npm run test:pwa-widget-srcdoc    # 11 断言：srcdoc 形态真跑起来、new Function 可用、隔离成立、导出 PNG
+npm run test:pwa-shared           # 断言三份共享文件两端逐字一致
+npm test -- pwa                   # 手机端 24 套件
+cd mobile/pwa && npx tsc --noEmit # 手机端类型
+```
 
 <!-- 维护：改高度策略或消息协议时，同步更新本文 §4.4 / §4.5 与 §9.1 的差异表。 -->

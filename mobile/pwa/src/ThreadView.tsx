@@ -22,6 +22,7 @@ import { parseBlocks, type MdBlock } from "./lib/block-md";
 import { withChoiceSegments } from "./lib/choice-block";
 import type { ChoiceFailure } from "./lib/choice-block";
 import { ChoicePanel } from "./components/ChoicePanel";
+import { WidgetPanel } from "./components/WidgetPanel";
 import { createPortal } from "react-dom";
 import { Popover } from "./components/Popover";
 import { Handoff } from "./components/icons";
@@ -290,6 +291,10 @@ interface ChoiceContext {
   blockIndex: number;
   messages: ViewMessage[];
   onSend: (text: string) => Promise<void>;
+  /** 面板要把一段话回填进输入框（不代发）；用户消息不提供。 */
+  onWidgetPrompt?: (text: string) => void;
+  /** 面板需要告知用户的事（导出失败等）。 */
+  onWidgetToast?: (message: string) => void;
 }
 
 /** choices 解析失败的具体原因（与桌面端同一套文案，手机端不区分语言）。 */
@@ -431,7 +436,10 @@ function MessageText({ text, choiceCtx }: { text: string; choiceCtx?: ChoiceCont
           );
         }
         if (item.kind === "choice") {
-          return choiceCtx ? (
+          // 流式尾（无历史 / 无发送回调）不渲染 choices 面板；withChoiceSegments 已保证
+          // 这种情形只出现在定稿后（finalized 规则），这里只是兜底。
+          const canChoose = choiceCtx && choiceCtx.messages.length > 0;
+          return canChoose ? (
             <div key={`c${i}`}>
               <ChoicePanel
                 data={item.data}
@@ -445,6 +453,20 @@ function MessageText({ text, choiceCtx }: { text: string; choiceCtx?: ChoiceCont
               {item.data.clamped && <p className="choice-warn">{pwaClampedNote(item.data.clamped)}</p>}
             </div>
           ) : null;
+        }
+        if (item.kind === "widget") {
+          // 对话内可交互 HTML 面板（docs/MESSAGE-WIDGET-PLAN.md 的 P-5）。
+          // 用户消息不渲染（只显原文）——用户贴进来的内容不当程序执行，与桌面端同一决策。
+          if (!choiceCtx) return <MessageBlocks key={`w${i}`} text={item.data.html} />;
+          return (
+            <WidgetPanel
+              key={`w${i}`}
+              data={item.data}
+              streaming={!item.closed}
+              onSendPrompt={choiceCtx.onWidgetPrompt}
+              onToast={choiceCtx.onWidgetToast}
+            />
+          );
         }
         return <MessageBlocks key={`t${i}`} text={item.text} />;
       })}
@@ -1046,6 +1068,8 @@ function Message({
   allMessages,
   onSendChoice,
   onOpenImages,
+  onWidgetPrompt,
+  onWidgetToast,
 }: {
   message: ViewMessage;
   onCopied?: (ok: boolean) => void;
@@ -1055,6 +1079,10 @@ function Message({
   onSendChoice?: (text: string) => Promise<void>;
   /** 多图九宫格点开：把**整组**图片交给预览器（所以能横向翻页，而不只是看被点的那张）。 */
   onOpenImages?: (blocks: ViewBlock[], index: number) => void;
+  /** 面板要回填一段话进输入框（不代发）。不传则面板隐藏该能力。 */
+  onWidgetPrompt?: (text: string) => void;
+  /** 面板需要告知用户的事（导出失败等）。 */
+  onWidgetToast?: (message: string) => void;
 }) {
   const isUser = message.role === "user";
   // 每个文本块在消息内的序号（choices 面板草稿的稳定键）。
@@ -1115,13 +1143,17 @@ function Message({
             key={`b${i}`}
             block={item.block}
             choiceCtx={
-              !isUser && threadId && allMessages && onSendChoice && item.block.type === "text"
+              // 面板需要 threadId（回填草稿要按会话键）；choices 还需要历史与发送回调。
+              // 流式尾只传 threadId：面板照常渲染，choices 由 finalized 规则自己降级。
+              !isUser && threadId && item.block.type === "text"
                 ? {
                     threadId,
                     messageId: message.id,
                     blockIndex: textOrdinalOf.get(item.block) ?? 0,
-                    messages: allMessages,
-                    onSend: onSendChoice,
+                    messages: allMessages ?? [],
+                    onSend: onSendChoice ?? (async () => {}),
+                    onWidgetPrompt,
+                    onWidgetToast,
                   }
                 : null
             }
@@ -2263,9 +2295,27 @@ export default function ThreadView({ view, actions, uiBusy, uiError, onRespondUi
                   onSendChoice={sendChoice}
                   onCopied={(ok) => setToast(ok ? "已复制" : "复制失败")}
                   onOpenImages={openImageGrid}
+                  // 面板回填：追加到草稿末尾并聚焦（与桌面端同语义——不代发，不覆盖已输入内容）。
+                  onWidgetPrompt={(text) => {
+                    setDraft((prev) => (prev.trim() ? `${prev.trimEnd()}\n${text}` : text));
+                    window.requestAnimationFrame(() => inputRef.current?.focus());
+                  }}
+                  onWidgetToast={(message) => setToast(message)}
                 />
               ))}
-              {view.streaming && <Message message={view.streaming} />}
+              {/* 流式尾也传 threadId（但不传 onSendChoice）：面板要在流式中就渲染成面板
+                  （update 帧，边写边长）；choices 由 finalized 规则自己降级成代码块。 */}
+              {view.streaming && (
+                <Message
+                  message={view.streaming}
+                  threadId={view.threadId}
+                  onWidgetPrompt={(text) => {
+                    setDraft((prev) => (prev.trim() ? `${prev.trimEnd()}\n${text}` : text));
+                    window.requestAnimationFrame(() => inputRef.current?.focus());
+                  }}
+                  onWidgetToast={(message) => setToast(message)}
+                />
+              )}
               {/* prefill 等待占位：覆盖「还没流式消息」与「响应头已到但一个块都没有」两个窗口 */}
               {thinkingActive && <ThinkingPlaceholder key={view.threadId} />}
             </div>

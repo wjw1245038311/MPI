@@ -27,11 +27,11 @@ protocol.registerSchemesAsPrivileged([
 // 从实现里抽骨架，避免测试与实现两份漂移（同 test-widget-p1.cjs 的做法）
 function loadSandboxScript() {
   // 源文件可能是 CRLF：先去 CR，否则截断点会落在 \r 上留下孤立回车
-  const rawSrc = fs.readFileSync(path.join(__dirname, "..", "src", "main", "widget-protocol.ts"), "utf8");
+  const rawSrc = fs.readFileSync(path.join(__dirname, "..", "src", "shared", "widget-sandbox.ts"), "utf8");
   const src = rawSrc.split(String.fromCharCode(13)).join("");
-  const start = src.indexOf("const SANDBOX_SCRIPT = String.raw`");
-  if (start === -1) throw new Error("SANDBOX_SCRIPT not found");
-  const bodyStart = src.indexOf("`", start + "const SANDBOX_SCRIPT = String.raw".length) + 1;
+  const start = src.indexOf("export const WIDGET_SANDBOX_SCRIPT = String.raw`");
+  if (start === -1) throw new Error("SANDBOX_SCRIPT not found in widget-sandbox.ts");
+  const bodyStart = src.indexOf("`", start + "export const WIDGET_SANDBOX_SCRIPT = String.raw".length) + 1;
   const end = src.indexOf("\n`;", bodyStart);
   if (end === -1) throw new Error("SANDBOX_SCRIPT terminator not found");
   return src.slice(bodyStart, end);

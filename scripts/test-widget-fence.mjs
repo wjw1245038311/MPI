@@ -12,7 +12,7 @@ import {
   parseWidgetFence,
   splitWidgetSegments,
   trimUnclosedScriptBlock,
-} from "../src/renderer/src/lib/widget-fence.ts";
+} from "../src/shared/widget-fence.ts";
 
 let passed = 0;
 function ok(name, fn) {

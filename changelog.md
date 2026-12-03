@@ -83,6 +83,27 @@ MPI —— 基于 Pi coding agent 的桌面客户端。本文件记录近期各�
    验证方式：发一块从上述任一 CDN 引入 ECharts 并画出折线图的面板，图应正常出现；
    在面板里执行 `fetch('https://cdn.jsdelivr.net/')` 应失败。命令行：`npm run test:widget-p4`。
 
+6. **新：手机上也能看、能操作对话里的交互面板**
+   桌面端 0.17.1 的对话内 HTML 面板（```widget / ```show-widget 围栏）现在手机端同样可用：
+   表单、按钮、表格、SVG / canvas 绘图都能在手机对话里直接操作，结果就地出现。
+   面板跑在与桌面端**同一份**骨架、同一份 CSP 的沙箱 iframe 里（手机端用 iframe + srcdoc 自带 CSP，
+   不需要桌面那套自定义协议），同样不给 `allow-same-origin` —— 面板读不到配对令牌，也碰不到界面。
+
+   手机上少了几项：没有「预览栏」（手机没有常驻侧栏，面板收起后仍在对话里）、不提供「保存为 HTML」、
+   面板里的本地图片不做兜底（面板读不到主机磁盘）。**「导出为图片」保留了**：点它会把面板
+   （含 canvas 画的图）合成 PNG 后下载。
+
+   验证方式：在手机上打开任意会话，发送——
+   ```
+   来个面板：
+   ```widget
+   <div style="padding:12px"><input id="a" value="0"><button id="b" onclick="document.getElementById('o').textContent='结果 '+(Number(document.getElementById('a').value)+1)">算</button><div id="o"></div></div>
+   ```
+   ```
+   应出现输入框与按钮，点按钮后出现「结果 1」。点面板底部「导出为图片」应下载一个 PNG。
+   普通 ```html / ```choices 代码块不受影响。
+   命令行：`npm test -- pwa-widget`、`npm run test:pwa-widget-srcdoc`。
+
 ## v0.17.1（2026-12-01）
 
 1. **文档：用户手册「定时任务」一章重写（中 / 英同步）**

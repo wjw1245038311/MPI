@@ -1679,3 +1679,39 @@ button:disabled { opacity: 0.5; cursor: default; }
 
 /* 流式生成 choices 时弱化占位（不逐字渲染围栏 JSON） */
 .choice-streaming-note { margin: 6px 0 2px; color: var(--text-dim); font-size: 12px; }
+
+/* ---- 对话内可交互面板（widget，docs/MESSAGE-WIDGET-PLAN.md P-5） ----------
+   与桌面端 .widget-panel 同一套语义，只是头部按钮收进底部操作行：
+   手机 412px 宽，头部放「标题 + 展开 + 三个图标」会把标题挤没。 */
+.widget-panel { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); margin: 8px 0; overflow: hidden; }
+.widget-panel.has-error { border-color: var(--err, #c2402f); }
+.widget-panel-head { display: flex; align-items: center; gap: 6px; padding: 5px 8px; background: rgba(127, 127, 127, 0.06); border-bottom: 1px solid var(--border); }
+.wp-collapse { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: none; border-radius: 6px; background: none; color: var(--text-dim); cursor: pointer; }
+.wp-collapse:active { background: var(--control); color: var(--text); }
+.wp-title { flex: 0 1 auto; min-width: 0; font-size: 12px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wp-spacer { flex: 1 1 auto; }
+.wp-progress { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: voice-pulse 1.2s ease-in-out infinite; }
+.wp-btn { display: inline-flex; align-items: center; gap: 3px; padding: 3px 8px; border: 1px solid var(--border); border-radius: 999px; background: none; color: var(--text-dim); font-size: 11px; cursor: pointer; }
+.wp-btn:active { border-color: var(--accent); color: var(--text); }
+
+/* 正文：高度由 JS 给（clipped 时是裁剪线，内部滚动）。 */
+.widget-panel-body { position: relative; overflow: hidden; }
+.widget-panel-body.clipped { overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.wp-frame { width: 100%; border: 0; display: block; background: transparent; }
+.wp-frame.hidden { visibility: hidden; }
+.wp-placeholder { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 6px; color: var(--text-dim); font-size: 12px; }
+.wp-code { margin: 0; padding: 8px 10px; max-height: 320px; overflow: auto; font-family: var(--mono); font-size: 12px; line-height: 1.5; white-space: pre; }
+
+.widget-panel-foot { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-top: 1px solid var(--border); background: rgba(127, 127, 127, 0.04); }
+.wp-act { display: inline-flex; align-items: center; gap: 3px; padding: 3px 8px; border: 1px solid transparent; border-radius: 999px; background: none; color: var(--text-dim); font-size: 11px; cursor: pointer; }
+.wp-act:active { background: var(--control); color: var(--text); }
+.wp-act:disabled { opacity: 0.5; cursor: default; }
+
+/* 渲染失败：三要素（阶段 / 消息 / 可展开的技术细节）+ 一句该怎么处理。 */
+.wp-error { padding: 8px 10px; background: color-mix(in srgb, var(--err, #c2402f) 8%, transparent); border-bottom: 1px solid var(--border); }
+.wp-error-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 12px; color: var(--text); }
+.wp-error-phase { font-family: var(--mono); font-size: 11px; color: var(--err, #c2402f); }
+.wp-error-msg { color: var(--text-dim); word-break: break-word; }
+.wp-error-hint { margin-top: 4px; font-size: 11.5px; color: var(--text-faint); line-height: 1.45; }
+.wp-error-detail { margin-top: 6px; font-size: 11px; color: var(--text-dim); }
+.wp-error-detail pre { margin: 4px 0 0; padding: 6px 8px; background: var(--code-bg); border-radius: 6px; overflow: auto; max-height: 160px; font-family: var(--mono); }

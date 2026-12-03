@@ -97,7 +97,7 @@ schema（`protocol/remote-v1.schema.json`）与 `test:remote` 同步。
 原生端：抽屉会话长按 → 重命名 / 置顶 / 删除（删除二次确认并说明可恢复）；
 主机 `threads.list` 如实返回 `pinned`，抽屉显示「置顶」前缀，菜单据此切换。
 
-**PWA 端尚未接入**（协议向后兼容，不影响现有功能）——需要时再补。
+**PWA 端已接入**（核对于 2026-12-03：`mobile/pwa/src/App.tsx` 的 `runThreadMeta` 调 `thread.rename` / `thread.setPinned` / `thread.delete`）。原“尚未接入”的说法已过时。
 
 ### 未做
 

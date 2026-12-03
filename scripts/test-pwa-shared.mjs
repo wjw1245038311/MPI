@@ -111,3 +111,27 @@ console.log("pwa-shared protocol equivalence tests passed");
   assert.ok(kotlinSrc.includes("pendingUiId"), "安卓 ThreadSnapshotDto 缺少 pendingUiId");
   console.log("ok - 三端快照都带 pendingUiId（审批卡 resync 校对靠它）");
 }
+
+// --- widget 三件套（围栏解析 / CSP / 骨架）必须与桌面端逐字一致 ---------------
+// 理由同 protocol.ts：这三份是「桌面认得出的面板手机上也要认得出」的唯一保证。
+// 逐字节比对而不是行为比对——骨架是 600 行 JS，行为断言覆盖不全，直接比字节最省事。
+{
+  const { readFileSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  const ROOT = resolve(import.meta.dirname, "..");
+  const HEADER_LINES = 3; // mobile/shared/*.ts 顶部有三行 vendored 说明
+
+  for (const name of ["widget-fence", "widget-csp", "widget-sandbox"]) {
+    const desktop = readFileSync(resolve(ROOT, "src/shared", `${name}.ts`), "utf8").replace(/\r\n/g, "\n");
+    const vendorLines = readFileSync(resolve(ROOT, "mobile/shared", `${name}.ts`), "utf8")
+      .replace(/\r\n/g, "\n")
+      .split("\n");
+    const vendored = vendorLines.slice(HEADER_LINES).join("\n");
+    assert.equal(
+      vendored,
+      desktop,
+      `mobile/shared/${name}.ts 与 src/shared/${name}.ts 不一致（改桌面版后要重新拷贝，不要单独改手机那份）`,
+    );
+    console.log(`ok - ${name} 两端逐字一致`);
+  }
+}

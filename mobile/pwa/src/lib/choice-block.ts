@@ -25,6 +25,7 @@
  */
 
 import type { TextSegment } from "./markdown-lite";
+import { isWidgetFenceLang, parseWidgetFence, type WidgetFenceData } from "../../../shared/widget-fence";
 
 // ---- 类型（与桌面端同名同形） ----------------------------------------------
 
@@ -702,7 +703,10 @@ export type ChoiceAwareSegment =
   | { kind: "code"; text: string; lang?: string; closed?: boolean; choiceWarn?: boolean; failReason?: ChoiceFailure }
   /** repaired：这份数据是靠修复链救回来的（对齐桌面端，便于以后统计）。
    *  dropped：同一消息里前面还有 N 个重复块被折叠（只渲染最后一块，与桌面端同一规则）。 */
-  | { kind: "choice"; data: ChoiceBlockData; repaired?: boolean; dropped?: number };
+  | { kind: "choice"; data: ChoiceBlockData; repaired?: boolean; dropped?: number }
+  /** widget：对话内可交互 HTML 面板（docs/MESSAGE-WIDGET-PLAN.md）。
+   * closed=false 表示围栏还在流式中，面板走 update 帧不跑脚本。 */
+  | { kind: "widget"; data: WidgetFenceData; closed: boolean };
 
 /**
  * 把 parseSegments 的输出转成可渲染段：合法的 choices 围栏升级为面板。
@@ -716,7 +720,8 @@ export type ChoiceAwareSegment =
  *     4) 都失败 → 保持代码块 + choiceWarn。
  */
 export function withChoiceSegments(segments: TextSegment[], finalized: boolean): ChoiceAwareSegment[] {
-  if (!finalized) return segments.map(toPlainSegment);
+  // 注意 widget 围栏**不受** finalized 影响：面板在流式中也要渲染（走 update 帧）。
+  // 所以 finalized=false 时不能整段原样返回，要单独把面板挑出来。
 
   const out: ChoiceAwareSegment[] = [];
   for (const seg of segments) {
@@ -725,6 +730,20 @@ export function withChoiceSegments(segments: TextSegment[], finalized: boolean):
       continue;
     }
     const lang = (seg.lang ?? "").trim().toLowerCase();
+    // 面板围栏先判：与 choices 互斥（语言标记不同），但面板在流式中也要渲染
+    // （update 阶段只 patch DOM，不会把用户已填的输入冲掉），所以不参与
+    // 「流式中一律降级成代码块」那条规则。解析不出可渲染内容时退回代码块。
+    const widget = isWidgetFenceLang(lang) ? parseWidgetFence(lang, seg.text) : null;
+    if (widget && (widget.html.trim() || seg.closed === false)) {
+      out.push({ kind: "widget", data: widget, closed: seg.closed !== false });
+      continue;
+    }
+    // 面板之后才是 choices 的判定；choices 仍遵守「定稿后才升级为面板」（流式中
+    // 它可能只是重试轮的误写，逐字渲染成面板会闪）。
+    if (!finalized) {
+      out.push(toPlainSegment(seg));
+      continue;
+    }
     const exact = CHOICES_LANG_RE.test(lang);
     const like = !exact && CHOICES_LIKE_RE.test(lang);
     if (!exact && !like) {
