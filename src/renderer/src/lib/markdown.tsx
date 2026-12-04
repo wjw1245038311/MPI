@@ -2,8 +2,6 @@ import { memo, createContext, useContext, useEffect, useMemo, useState, type Rea
 import { renderMd } from "./md-pipeline";
 import { useStore } from "../store";
 import { WidgetPanel } from "../components/WidgetPanel";
-import { FileTypeIcon } from "../components/FileTypeIcon";
-import { fileCategory } from "../../../shared/file-kind";
 import { isWidgetFenceLang, parseWidgetFence } from "../../../shared/widget-fence";
 import {
   detectChatPath,
@@ -12,9 +10,7 @@ import {
   lineRangeSuffix,
   resolveChatPath,
   trimPathPunctuation,
-  truncateChatPath,
 } from "./chat-path.ts";
-import { lookupPathKind, peekPathKind, type PathTargetKind } from "./path-exists.ts";
 
 function extractText(node: ReactNode): string {
   if (node == null || typeof node === "boolean") return "";
@@ -416,7 +412,7 @@ function WidgetFenceBlock({ lang, code }: { lang: string; code: string }) {
   return <WidgetPanel data={parsed} streaming={streaming || undefined} threadId={threadId ?? undefined} />;
 }
 
-// --- 路径点击（行内代码 + 正文裸路径）--------------------------------------
+// --- 路径点击（仅行内代码）--------------------------------------------------
 //
 // 为什么走 context 而不是组件 props：`MD_COMPONENTS` 与缓存下来的元素树是**跨实例
 // 共享**的（切会话免重解析，见下方的解析缓存），把 cwd 烘进组件会让不同会话复用
@@ -435,10 +431,17 @@ const PathLinkContext = createContext<PathLinkContextValue | null>(null);
 
 const PathLinkProvider = PathLinkContext.Provider;
 
-// --- 正文里的裸路径（rehype-bare-paths.ts 切出来的 span）-------------------
+// --- 路径可点的唯一入口：行内代码 -------------------------------------------
 //
-// 切分只是「候选」；**存在才变链接**（P2-7 的硬要求）。判定用的基准目录来自上面的
-// PathLinkContext，存在性交给 path-exists（合批 + 缓存）。没基准目录时只认绝对路径。
+// 对齐 WorkBuddy（解包 app.asar 的 markdown-renderer 核实：`detectPath` 只在
+// `MarkdownInlineCodeComponent` 里调用，整个 rehype 管道没有任何正文文本扫描插件）。
+// 也就是说：**只有作者用反引号标出来的东西才当作路径**，正文里裸写的
+// `已生成到 E:\out\a.pptx` 保持普通文字。
+//
+// 为什么不扫正文：正文里的路径只能靠字形猜，判据一松就满屏变蓝，判据一紧就出现
+// 「带目录的会蓝、不带的不会」这种用户无法预测的不一致（Zed 的同类判据能成立，
+// 是因为它只作用于 code span）。反引号是作者显式标的意图，误判代价只是预览栏报一次
+// 不存在，而不是把大段正文变成链接。
 
 /** 相对路径的基准目录：读磁盘 md 时优先文件所在目录，否则用会话 cwd。 */
 function baseDirOf(ctx: PathLinkContextValue | null): string | null {
@@ -454,47 +457,22 @@ function absPathFor(raw: string, ctx: PathLinkContextValue | null): string {
   return resolveChatPath(pure, base);
 }
 
-function BarePathLink({ path }: { path: string }) {
-  const ctx = useContext(PathLinkContext);
-  const language = useStore((s) => s.config?.language || "en");
-  const zh = language === "zh";
-  const abs = useMemo(() => absPathFor(path, ctx), [path, ctx]);
-  const [kind, setKind] = useState<PathTargetKind | null | undefined>(() => peekPathKind(abs));
-
-  useEffect(() => {
-    if (!abs) return;
-    const known = peekPathKind(abs);
-    if (known !== undefined) {
-      setKind(known);
-      return;
-    }
-    let alive = true;
-    void lookupPathKind(abs).then((hit) => {
-      if (alive) setKind(hit);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [abs]);
-
-  // 还不知道 / 查过不存在 → 原文。这是「不许乱变蓝」的兜底。
-  if (!abs || !kind) return <>{path}</>;
-
-  return (
-    <PathChip
-      abs={abs}
-      display={path}
-      kind={kind}
-      zh={zh}
-      onOpen={() => openResolvedPath(abs, kind, ctx)}
-    />
-  );
-}
-
-/** 路径打开的单一入口（行内代码与正文裸路径共用）。目录走资源管理器。 */
-function openResolvedPath(abs: string, kind: PathTargetKind, ctx: PathLinkContextValue | null): void {
-  if (kind === "dir") {
-    void window.pi.app.openFolderInExplorer(abs).catch(() => {});
+/**
+ * 路径打开的单一入口（当前唯一调用方是行内代码）。
+ *
+ * 目录 → 资源管理器；文件 → 预览栏，按住 ⌘/Ctrl 时改在资源管理器里定位。
+ * 为什么给修饰键：路径现在长得像普通链接（见 PathChip），没有「复制 / 在资源管理器
+ * 中显示」这类看得见的入口，右键是唯一出口且没人会去试；VS Code 终端用同一条
+ * ⌘/Ctrl+单击 的惯例。
+ */
+function openResolvedPath(
+  abs: string,
+  kind: "file" | "dir",
+  ctx: PathLinkContextValue | null,
+  reveal = false,
+): void {
+  if (kind === "dir" || reveal) {
+    void window.pi.app.revealFileInExplorer(abs).catch(() => {});
     return;
   }
   const root = ctx?.projectRoot ?? baseDirOf(ctx) ?? undefined;
@@ -504,27 +482,23 @@ function openResolvedPath(abs: string, kind: PathTargetKind, ctx: PathLinkContex
 function PathChip({
   abs,
   display,
-  kind,
   zh,
   onOpen,
-  inline = false,
 }: {
   abs: string;
   display: string;
-  kind: PathTargetKind;
   zh: boolean;
-  onOpen: () => void;
-  inline?: boolean;
+  onOpen: (reveal?: boolean) => void;
 }) {
   return (
     <button
       type="button"
-      className={`md-path${inline ? " md-path-inline" : ""} md-path-${kind}`}
-      title={`${zh ? "打开" : "Open"}：${abs}`}
+      className="md-path"
+      title={`${abs}\n${zh ? "单击打开" : "Click to open"} · ${zh ? "⌘/Ctrl+单击在资源管理器中显示" : "⌘/Ctrl+click to reveal"}`}
       onClick={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        onOpen();
+        onOpen(event.metaKey || event.ctrlKey);
       }}
       onContextMenu={(event) => {
         event.preventDefault();
@@ -532,13 +506,7 @@ function PathChip({
         void window.pi.app.showFileContextMenu(abs, { copyPath: true });
       }}
     >
-      <FileTypeIcon
-        isDir={kind === "dir"}
-        cat={kind === "dir" ? undefined : fileCategory(display)}
-        size={12}
-        variant="line"
-      />
-      <span className="md-path-text">{truncateChatPath(display)}</span>
+      {display}
     </button>
   );
 }
@@ -546,9 +514,11 @@ function PathChip({
 /**
  * 行内代码：可能是路径（`E:\out\a.pptx`、`src/a.ts#L12`）。
  *
- * 与正文裸路径的区别：这里**不查磁盘**。反引号是作者显式标的「标识」，把它链接化
- * 是显式语义；文件不在时由预览栏自己报「File not found」，而不是把用户写的东西
- * 默认成普通文本。
+ * **这是路径可点的唯一入口**（对齐 WorkBuddy：`detectPath` 只在
+ * `MarkdownInlineCodeComponent` 里调用，正文裸路径不扫描）。
+ *
+ * 这里**不查磁盘**：反引号是作者显式标的「标识」，把它链接化是显式语义；文件不在时
+ * 由预览栏自己报「File not found」，而不是把用户写的东西默认成普通文本。
  */
 function InlineCodePath({ raw, children, ...rest }: { raw: string; children?: ReactNode; [key: string]: unknown }) {
   const ctx = useContext(PathLinkContext);
@@ -573,10 +543,8 @@ function InlineCodePath({ raw, children, ...rest }: { raw: string; children?: Re
     <PathChip
       abs={abs}
       display={`${detected.purePath}${lineRangeSuffix(detected.range)}`}
-      kind={detected.kind === "directory" ? "dir" : "file"}
       zh={language === "zh"}
-      inline
-      onOpen={() => openResolvedPath(abs, detected.kind === "directory" ? "dir" : "file", ctx)}
+      onOpen={(reveal) => openResolvedPath(abs, detected.kind === "directory" ? "dir" : "file", ctx, reveal)}
     />
   );
 }
@@ -604,17 +572,12 @@ const MD_COMPONENTS = {
       </InlineCodePath>
     );
   },
+  /** 表格包一层横向滚动容器。 */
   table: ({ children }: any) => (
     <div className="md-table-wrap">
       <table>{children}</table>
     </div>
   ),
-  /** 正文里的裸路径候选（rehype-bare-paths.ts 切出来的 `span[data-mpi-path]`）。 */
-  span: ({ children, ...rest }: any) => {
-    const candidate = rest["data-mpi-path"];
-    if (typeof candidate === "string" && candidate) return <BarePathLink path={candidate} />;
-    return <span {...rest}>{children}</span>;
-  },
 };
 
 // --- Parse cache（切换会话重挂载免重复解析）---------------------------------

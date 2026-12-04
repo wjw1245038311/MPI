@@ -28,7 +28,6 @@ import { toJsxRuntime } from "hast-util-to-jsx-runtime";
 import { urlAttributes } from "html-url-attributes";
 import { CODE_LANGUAGE_ALIASES, CODE_LANGUAGE_NAMES, CODE_LANGUAGES } from "./code-languages.ts";
 import { remarkTrimAutolinkTrailingUnicode } from "./remark-autolink-trim.ts";
-import { rehypeMpiBarePaths } from "./rehype-bare-paths.ts";
 
 // Module-level constants: markdown parsing + highlight.js is the single most
 // expensive thing the renderer does. The processor must be created once and
@@ -54,9 +53,6 @@ export const REHYPE_PLUGINS = [
   // Must run first: turns raw HTML text nodes into real elements so the rest
   // of the pipeline (and our component overrides, e.g. local <img>) sees them.
   rehypeRaw,
-  // 正文里的裸路径 → <span data-mpi-path>。必须排在 rehypeRaw 之后：
-  // 自定义节点在 raw 之前会被它重整回 text（见 rehype-bare-paths.ts 文件头）。
-  rehypeMpiBarePaths,
   rehypeStripEvents,
   // GitHub-style heading ids so in-document anchor links (e.g. the user
   // manual's table of contents) can jump to headings inside the app.

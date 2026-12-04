@@ -1,11 +1,15 @@
 /**
  * 对话里的路径识别（纯函数，无 store/window 依赖 —— node 测试可直接 import）。
  *
- * 为什么需要它：模型在正文和行内代码里大量给出本机路径，MPI 之前把它们当纯文本，
- * 用户只能手动复制再粘到资源管理器。对标 WorkBuddy 的做法（解包 app.asar 的
+ * 为什么需要它：模型会把本机路径包在反引号里写，MPI 之前把它们当纯文本，用户只能手动复制
+ * 再粘到资源管理器。对标 WorkBuddy 的做法（解包 app.asar 的
  * `renderer/assets/markdown-renderer-*.js`：`detectPath` / `truncatePathDisplay`），
  * 这里只保留「识别 + 截断 + 拼绝对路径」三件事，**是否真存在由调用方用 IPC 校验**——
  * 本模块永远不假设文件存在（对话里也会出现目标机才有的路径）。
+ *
+ * **只作用于行内代码**：WorkBuddy 的 `detectPath` 只在 `MarkdownInlineCodeComponent` 里被调用，
+ * 它的 rehype 管道没有任何正文文本扫描插件。MPI 早期版本额外扫过正文裸路径，已按同一做法移除
+ * （理由见 markdown.tsx 的「路径可点的唯一入口」节）。
  *
  * 与 `lib/artifacts.ts` 的分工：那边从工具调用里「猜」产物（写文件 / 命令输出），
  * 这边处理模型**主动写出来**的路径。两边的归一化规则必须一致，所以 Windows 盘符、
@@ -141,13 +145,15 @@ export function detectChatPath(value: string): DetectedChatPath | NotAPath {
 }
 
 /**
- * 该不该去问主进程「这个文件在不在」。
+ * 该不该把一段行内代码当路径（打开预览栏 / 资源管理器）。
  *
- * **不含符号**：正文里每个标识符（`buildTail`、`openedProjectOrder`）都送上一次 IPC
- * 既慢又会把普通文本全变成候选链接。符号只在**行内代码**里认（用户已经用反引号
- * 标了「这是个标识符」），那是另一条路径。
+ * **只服务于反引号里的内容**：对齐 WorkBuddy 的做法（解包 app.asar 核实，`detectPath`
+ * 只在 `MarkdownInlineCodeComponent` 里调用）——正文里裸写的路径不处理，所以这里不需要
+ * “扫描正文时怎样少误报”那类判据，可以用宽松的 detectChatPathType。
+ *
+ * 调用方是 `InlineCodePath`，它在调用前已经把 `symbol`（单段标识符）排除了。
  */
-export function looksLikeChatPath(value: string): boolean {
+export function isChatPathLike(value: string): boolean {
   const kind = detectChatPathType(value);
   return kind === "file" || kind === "directory";
 }
@@ -193,33 +199,6 @@ export function resolveChatPath(rawPath: string, cwd?: string | null): string {
 }
 
 // --- 显示 -------------------------------------------------------------------
-
-/** 中间省略（保留首尾），用于极长路径。 */
-function middleEllipsis(value: string, limit: number): string {
-  if (value.length <= limit) return value;
-  const room = limit - 3;
-  const head = Math.ceil(room / 2);
-  const tail = Math.floor(room / 2);
-  return `${value.slice(0, head)}...${value.slice(value.length - tail)}`;
-}
-
-/**
- * 窄容器里的路径展示：优先保留「最后一段」，前面的目录压缩成 `…/`。
- *
- * 为什么不整段截断：用户扫一眼要认的是文件名（`report-2026-12.xlsx`），
- * 截掉尾部恰好把最有信息量的部分丢掉了。
- */
-export function truncateChatPath(value: string, limit = 48): string {
-  const text = String(value || "");
-  if (text.length <= limit) return text;
-  const slash = Math.max(text.lastIndexOf("/"), text.lastIndexOf("\\"));
-  const dir = slash >= 0 ? text.slice(0, slash + 1) : "";
-  const name = slash >= 0 ? text.slice(slash + 1) : text;
-  if (!dir || name.length >= limit - 4) return middleEllipsis(text, limit);
-  const room = limit - name.length - 4;
-  if (room <= 1) return middleEllipsis(text, limit);
-  return `…${dir.slice(-room)}${name}`;
-}
 
 /** 行范围后缀（`#L12` / `#L12-L20`）；没有就是空串。 */
 export function lineRangeSuffix(range?: { start: number; end?: number }): string {

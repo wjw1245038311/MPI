@@ -41,7 +41,6 @@
     "test:markdown": "node --experimental-strip-types scripts/test-markdown-autolink.mjs",
     "test:sanitize": "node --experimental-strip-types scripts/test-sanitize-url.mjs",
     "test:chat-path": "node --experimental-strip-types scripts/test-chat-path.mjs",
-    "test:bare-paths": "node --experimental-strip-types scripts/test-bare-paths.mjs",
     "test:media": "node --experimental-strip-types scripts/test-media-protocol.mjs",
     "test:slugs": "node scripts/test-markdown-slug.mjs",
     "test:relay-s0": "node scripts/test-relay-s0.mjs",
