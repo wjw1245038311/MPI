@@ -6,6 +6,8 @@ import { parseSkillBlock } from "../lib/skill-block";
 import { Markdown } from "../lib/markdown";
 import { formatClock, modelLabel } from "../lib/format";
 import { collectFileArtifacts } from "../lib/artifacts";
+import { SubagentRow } from "./SubagentRow";
+import { toolProgress, toolProgressCopy } from "../lib/tool-progress";
 import { parseHtmlReferenceText } from "../lib/html-reference";
 import { diffLines } from "../lib/diff";
 import { extractEditPairs, normalizeTranscriptText } from "../lib/tool-args";
@@ -2984,6 +2986,12 @@ function toolSummary(name: string, run: ToolRun | undefined, fallbackArgs: unkno
   const command = toolArg(args, ["command", "cmd", "script"]);
   if (typeof command === "string" && command.trim()) return firstLine(command);
 
+  // 子 agent：摘要用任务描述，而不是「N 个参数」（task 对用户有意义）。
+  if (name === "mpi_subagent") {
+    const task = toolArg(args, ["task"]);
+    if (typeof task === "string" && task.trim()) return firstLine(task);
+  }
+
   const path = toolArg(args, ["path", "filePath", "file_path", "filename", "file"]);
   if (typeof path === "string" && path.trim()) return normalizeTranscriptText(path);
 
@@ -3066,7 +3074,21 @@ const ToolCard = memo(function ToolCard({
   const result = stripAttachMetaLine(run?.resultText ?? run?.partialText ?? "");
   const status = toolStatus(run);
   const summary = toolSummary(name, run, blockArgs, language);
-  const duration = toolDuration(run);
+  // 运行中的工具自己每秒 tick 一次（只重渲染这一张卡，同 ThinkingPlaceholder 的做法）：
+  // 不用全局 ticker 是因为长会话下那会让整列消息每秒重建；不靠状态变化驱动是因为
+  // 「挂住」恰恰意味着不会再有状态变化——那时秒数只能靠时钟推。
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!run?.running) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [run?.running]);
+  const progress = toolProgress(run, now);
+  const progressCopy = toolProgressCopy(progress, language);
+  const abortThread = useStore((s) => s.abortThread);
+  // 运行中用上面的实时秒数（它会自己走），结束后用实际耗时（那是真值，不再变）。
+  const duration = running ? progressCopy.label : toolDuration(run);
   const detailsId = `tool-details-${id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
   const emptyMessage = !run
     ? language === "zh" ? "等待执行数据" : "Waiting for execution data"
@@ -3102,6 +3124,27 @@ const ToolCard = memo(function ToolCard({
         </span>
         {duration && <span className="tool-duration">{duration}</span>}
       </button>
+      {/* 长时间没有新输出才出现的一行。它不放在标题按钮里（按钮里不能嵌按钮），
+          而且挂在下面才能把「为什么可疑 / 现在能做什么」写成一句完整的话。 */}
+      {name === "mpi_subagent" ? (
+        <SubagentRow threadId={threadId} toolCallId={id} language={language} />
+      ) : null}
+      {running && progressCopy.hint ? (
+        <div className={`tool-stall tool-stall-${progress.phase}`} role="status">
+          <span className="tool-stall-text">{progressCopy.hint}</span>
+          {/* 没有 threadId（理论上不应发生，类型上是可选）就不渲染这个按钮：
+              一个点了什么都不会发生的控件比没有控件更坑。 */}
+          {threadId ? (
+            <button
+              type="button"
+              className="tool-stall-stop"
+              onClick={() => void abortThread(threadId)}
+            >
+              {language === "zh" ? "停止本轮" : "Stop this turn"}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       {open && (
         <div className="tool-details" id={detailsId}>
           <section className="tool-section">

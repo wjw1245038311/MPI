@@ -204,7 +204,9 @@
     "test:pwa-widget": "node --experimental-transform-types scripts/test-pwa-widget.mjs",
     "test:pwa-widget-srcdoc": "electron scripts/test-pwa-widget-srcdoc.cjs",
     "bundle:git": "node scripts/bundle-git.mjs",
-    "test:git-runtime": "node --experimental-strip-types scripts/test-git-runtime.mjs"
+    "test:git-runtime": "node --experimental-strip-types scripts/test-git-runtime.mjs",
+    "test:tool-progress": "node --experimental-strip-types scripts/test-tool-progress.mjs",
+    "test:background": "node --experimental-strip-types scripts/test-background-monitor.mjs"
   },
   "dependencies": {
     "@larksuiteoapi/node-sdk": "^1.73.3",

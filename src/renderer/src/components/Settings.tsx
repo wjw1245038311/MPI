@@ -2194,6 +2194,17 @@ export function Settings() {
     useStore.setState({ config: next });
   };
 
+  // 子 agent 开关：关闭时主进程不传 MPI_SUBAGENT_ENABLED，扩展不注册工具
+  // （零上下文成本）。改完需重开会话才生效——工具列表在 spawn 时确定。
+  const changeSubagentEnabled = async (subagentEnabled: boolean) => {
+    const next = await window.pi.app.setConfig({ subagentEnabled });
+    useStore.setState({ config: next });
+  };
+  const changeSubagentMaxConcurrent = async (value: number) => {
+    const next = await window.pi.app.setConfig({ subagentMaxConcurrent: value });
+    useStore.setState({ config: next });
+  };
+
   // Data storage location changes only record intent — the actual file moves
   // run on next launch (runPendingDataMigrations in main/index.ts).
   const changeSessionsDir = async () => {
@@ -2904,6 +2915,38 @@ export function Settings() {
                     </div>
                   </div>
                 </Field>
+                <Field
+                  label={language === "zh" ? "子 agent（独立上下文干活，只回传结论）" : "Subagents (work in an isolated context)"}
+                  hint={
+                    language === "zh"
+                      ? "开启后模型可用 mpi_subagent 把调研类任务分派给独立的 pi 进程，只把最终结论拿回来，避免中间过程淹没对话。关闭时工具根本不注册，不占任何上下文。修改后需重开会话生效。代价：子 agent 跟随当前权限档，沙盒/严格下需要确认的写操作会被拒（它没有交互界面），所以改代码建议仍在主会话做。"
+                      : "When on, the model can use mpi_subagent to hand research-style tasks to a separate pi process that returns only the final answer, keeping intermediate noise out of this conversation. When off the tool is not registered at all, so it costs no context. Takes effect in newly opened sessions. Note: subagents inherit this session's permission level, and operations needing approval are refused there (no UI to approve them) — keep code edits in the main conversation."
+                  }
+                >
+                  <Toggle checked={!!config?.subagentEnabled} onChange={(v) => void changeSubagentEnabled(v)} />
+                </Field>
+                {config?.subagentEnabled ? (
+                  <Field
+                    label={language === "zh" ? "同时运行上限" : "Concurrent limit"}
+                    hint={
+                      language === "zh"
+                        ? "同时最多跑几个子 agent。每个子进程约占 100–300 MB 内存，不建议调太高。"
+                        : "How many subagents may run at once. Each child process uses roughly 100–300 MB, so keep this modest."
+                    }
+                  >
+                    <select
+                      className="set-select"
+                      value={config?.subagentMaxConcurrent ?? 3}
+                      onChange={(e) => void changeSubagentMaxConcurrent(Number(e.target.value))}
+                    >
+                      {[1, 2, 3, 4, 5, 6, 8, 10].map((n) => (
+                        <option key={n} value={n}>
+                          {n}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                ) : null}
               </div>
             )}
 

@@ -27,6 +27,8 @@
     "src/main/mpi-smart-compact-ext.ts",
     "src/main/mpi-taskmode-ext.ts",
     "src/main/mpi-shelenv-ext.ts",
+    "src/main/mpi-background-ext.ts",
+    "src/main/mpi-subagent-ext.ts",
     "src/main/mpi-memory-ext.ts",
     "src/main/mpi-choice-retry-ext.ts",
     "src/main/mpi-image-ref-ext.ts",

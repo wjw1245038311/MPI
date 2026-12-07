@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useStore } from "../store";
-import type { ToolRun, TransferInfo } from "../lib/types";
+import type { BackgroundTaskInfo, ToolRun, TransferInfo } from "../lib/types";
 import { normalizeTranscriptText } from "../lib/tool-args";
 import { translateUiText } from "../lib/i18n";
 import { useOutsideClose } from "../lib/useOutsideClose";
@@ -119,11 +119,32 @@ function firstLine(text: string, maxLen = 64): string {
   return line.length > maxLen ? line.slice(0, maxLen - 1) + "…" : line;
 }
 
+/** 预计时长进度百分比；无预期时长返回 null（不造假进度）。到 100% 封顶并转「超时中」。 */
+function estimatePct(task: BackgroundTaskInfo, now: number): number | null {
+  const exp = task.expectedSeconds;
+  if (!exp || exp <= 0) return null;
+  const elapsed = Math.max(0, now - task.startedAt);
+  return Math.min(100, Math.floor((elapsed / (exp * 1000)) * 100));
+}
+
+/** 从输出尾部找命令自己打印的百分比（wget / 构建工具等真实进度）。 */
+function realPct(lines: string[]): number | null {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = /(\d{1,3})\s*%/.exec(lines[i]);
+    if (m) {
+      const n = Number(m[1]);
+      if (n >= 0 && n <= 100) return n;
+    }
+  }
+  return null;
+}
+
 export function LongTaskMonitor() {
   const language = useStore((s) => s.config?.language || "en");
   const zh = language === "zh";
   const [agentTasks, setAgentTasks] = useState<AgentTask[]>([]);
   const [transfers, setTransfers] = useState<TransferInfo[]>([]);
+  const [backgroundTasks, setBackgroundTasks] = useState<BackgroundTaskInfo[]>([]);
   const [now, setNow] = useState(() => Date.now());
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -162,8 +183,26 @@ export function LongTaskMonitor() {
     };
   }, []);
 
+  // 全局后台 shell 任务（主进程注册表，跨会话；迟到订阅者先补快照）。
+  useEffect(() => {
+    const api = window.pi?.backgroundTasks;
+    if (!api || typeof api.on !== "function") return;
+    let alive = true;
+    void api
+      .getSnapshot()
+      .then((list) => {
+        if (alive && Array.isArray(list)) setBackgroundTasks(list);
+      })
+      .catch(() => undefined);
+    const off = api.on((list: BackgroundTaskInfo[]) => setBackgroundTasks(Array.isArray(list) ? list : []));
+    return () => {
+      alive = false;
+      off();
+    };
+  }, []);
+
   // One-second clock, only while something is actually running.
-  const activeCount = agentTasks.length + transfers.length;
+  const activeCount = agentTasks.length + transfers.length + backgroundTasks.filter((t) => t.status === "running").length;
   useEffect(() => {
     if (!activeCount) return;
     setNow(Date.now());
@@ -175,7 +214,11 @@ export function LongTaskMonitor() {
 
   const visibleAgent = agentTasks.filter((t) => now - t.startedAt >= SHOW_AFTER_MS);
   const visibleTransfers = transfers.filter((t) => now - t.startedAt >= SHOW_AFTER_MS);
-  const count = visibleAgent.length + visibleTransfers.length;
+  // 后台任务显式启动即用户意图，立即可见；运行中优先、开始时间倒序。
+  const runningBackground = backgroundTasks
+    .filter((t) => t.status === "running")
+    .sort((a, b) => b.startedAt - a.startedAt);
+  const count = visibleAgent.length + visibleTransfers.length + runningBackground.length;
 
   // Close the popover once everything settles.
   useEffect(() => {
@@ -197,6 +240,7 @@ export function LongTaskMonitor() {
   const maxElapsed = Math.max(
     ...visibleAgent.map((t) => now - t.startedAt),
     ...visibleTransfers.map((t) => now - t.startedAt),
+    ...runningBackground.map((t) => now - t.startedAt),
   );
   const band = maxElapsed >= 180_000 ? "hi" : maxElapsed >= 60_000 ? "warn" : "low";
 
@@ -241,6 +285,58 @@ export function LongTaskMonitor() {
             <span>{zh ? "运行中的长任务" : "Long-running tasks"}</span>
             <span className="ltm-pop-count">{count}</span>
           </div>
+
+          {runningBackground.map((t) => {
+            const tail = tailLines(t.recentLines.join("\n"), 4);
+            const real = realPct(t.recentLines);
+            const estimate = estimatePct(t, now);
+            const pct = real ?? estimate;
+            const overEstimate = real == null && estimate != null && estimate >= 100;
+            return (
+              <div key={t.id} className="ltm-card">
+                <div className="ltm-head">
+                  <span className="ltm-icon">
+                    <Terminal size={14} />
+                  </span>
+                  <span className="ltm-title" title={t.command}>
+                    {t.description || firstLine(t.command)}
+                  </span>
+                  <span className="ltm-elapsed">{formatElapsed(now - t.startedAt)}</span>
+                  <button
+                    className="iconbtn ltm-btn"
+                    title={zh ? "停止此后台任务（不影响其它任务与对话）" : "Stop this background task only"}
+                    onClick={() => {
+                      const api = window.pi?.backgroundTasks;
+                      if (api && typeof api.stop === "function") void api.stop(t.id).catch(() => undefined);
+                    }}
+                  >
+                    <Stop size={13} />
+                  </button>
+                </div>
+                <div className="ltm-meta">
+                  <span className="ltm-session">{t.sessionLabel}</span>
+                  <span className="ltm-cmd" title={t.command}>{firstLine(t.command, 90)}</span>
+                </div>
+                {pct != null ? (
+                  <>
+                    <div className="upd-bar">
+                      <div className="upd-bar-fill" style={{ width: `${pct}%` }} />
+                    </div>
+                    <div className="ltm-stats">
+                      <span>{real != null ? `${real}%` : `${zh ? "预计" : "est."} ${pct}%`}</span>
+                      <span>{formatBytes(t.bytes)}</span>
+                    </div>
+                  </>
+                ) : (
+                  <div className="upd-bar indeterminate">
+                    <div className="upd-bar-fill" />
+                  </div>
+                )}
+                {overEstimate && <div className="ltm-over">{zh ? "已超过预计时长，仍在运行" : "Past estimate, still running"}</div>}
+                {tail.length > 0 && <pre className="ltm-tail">{tail.join("\n")}</pre>}
+              </div>
+            );
+          })}
 
           {visibleAgent.map((t) => {
             const tail = tailLines(t.partialText, 3);

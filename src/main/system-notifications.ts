@@ -15,6 +15,16 @@ export interface SystemNotificationCenter {
   notifyAutomationResult(details: AutomationResultNotification): void;
   /** 后台检查发现新版本（2026-11-03）：点击只把 MPI 窗口带到前台，不自动下载。 */
   notifyAppUpdate(version: string, language: NotificationLanguage): void;
+  /** 后台任务到声明的时限已被终止：与 Claude Code 的 stop notice 同步告知用户。 */
+  notifyBackgroundTimeout(details: BackgroundTimeoutNotification): void;
+}
+
+export interface BackgroundTimeoutNotification {
+  language: NotificationLanguage;
+  /** 任务描述（面板上显示的标题）。 */
+  label: string;
+  /** 模型声明的时限（秒）。 */
+  limitSec: number;
 }
 
 export interface AutomationResultNotification {
@@ -188,6 +198,20 @@ export function createSystemNotificationCenter(getWindow: WindowGetter): SystemN
         title: language === "zh" ? "MPI · 任务完成" : "MPI · Task completed",
         subtitle: prompt || undefined,
         body,
+      });
+    },
+    notifyBackgroundTimeout(details) {
+      const language = details.language;
+      const label = truncateNotificationText(details.label, 60);
+      // 不主动点开任何东西：用户可能不在；点击后默认把 MPI 带到前台，
+      // 自己去面板里看就是。
+      show(null, language, {
+        title: language === "zh" ? "MPI · 后台任务已停止" : "MPI · Background task stopped",
+        subtitle: label || undefined,
+        body:
+          language === "zh"
+            ? `已到声明的时限 ${details.limitSec}s，任务已终止。可在长任务面板查看输出；如需继续，请让模型用更大的 timeoutSeconds 重新发起。`
+            : `Reached its declared limit of ${details.limitSec}s and was terminated. See the task panel for output; to continue, ask the model to start it again with a larger timeoutSeconds.`,
       });
     },
     notifyAutomationResult(details) {

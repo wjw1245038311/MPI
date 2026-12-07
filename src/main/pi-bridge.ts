@@ -353,6 +353,9 @@ export interface PiBridgeOptions {
   /** Inbox dir for the channel session bridge (mpi-channel ext): agent-side
    * mpi_channel_* requests land here before main ingests them. */
   channelInboxDir?: string;
+  /** 是否给模型提供 `mpi_subagent` 工具（默认 false）。
+   * 关闭时扩展不注册工具 → 不进 tool schema → 零上下文成本。 */
+  subagentEnabled?: boolean;
   /** Path to <userData>/config.json, exposed to the choice extension as
    * MPI_CHOICE_CONFIG so it can read the current UI language live (same
    * pattern as the gate's mode file). */
@@ -473,6 +476,8 @@ export class PiBridge {
       if (this.opts.sessionFile) env.MPI_CHANNEL_SESSION_FILE = this.opts.sessionFile;
     }
     if (this.opts.choiceConfigFile) env.MPI_CHOICE_CONFIG = this.opts.choiceConfigFile;
+    // 子 agent 工具开关：非 1 时扩展不注册 mpi_subagent（不注册 = 不进 schema）。
+    env.MPI_SUBAGENT_ENABLED = this.opts.subagentEnabled ? "1" : "0";
     if (this.opts.smartCompactConfigFile) env.MPI_SMART_COMPACT_CONFIG = this.opts.smartCompactConfigFile;
     if (this.opts.taskModeStateDir) env.MPI_TASKMODE_DIR = this.opts.taskModeStateDir;
     if (this.opts.userDataDir) env.MPI_INJECTION_WATCH_DIR = this.opts.userDataDir;
@@ -608,6 +613,24 @@ export class PiBridge {
     const payload: Record<string, unknown> = { message };
     if (images && images.length) payload.images = images;
     return this.send("prompt", payload);
+  }
+  /**
+   * 把消息投给会话，空闲时立刻起一轮（繁忙时排到回合间隙）。
+   *
+   * 使用者只有 subagent：子 agent 的结论必须让模型接住并接力，否则整个机制无意义。
+   * **不要**拿它做后台任务通知——后台任务要求“不进对话”，详见
+   * docs/BACKGROUND-TASKS-DESIGN.md §9.7 第六处修正（RPC 没有真正静默的投递通道，
+   * 所以那边干脆不投递）。
+   */
+  async deliverMessage(message: string): Promise<unknown> {
+    if (this.hasActiveRun) return this.steer(message);
+    try {
+      return await this.prompt(message);
+    } catch (e) {
+      // 竞争：判断时还空闲，发送瞬间已开工。退成 steer，至少不丢消息。
+      if (String((e as Error)?.message || e).includes("streaming")) return this.steer(message);
+      throw e;
+    }
   }
   steer(message: string, images?: unknown[]): Promise<unknown> {
     const payload: Record<string, unknown> = { message };

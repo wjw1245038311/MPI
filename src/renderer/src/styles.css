@@ -1871,59 +1871,42 @@ body.sidebar-resizing * {
   color: var(--text-faint);
 }
 
-/* 对话里的可点路径（行内代码 + 正文裸路径，见 lib/markdown.tsx 的 PathChip）
-   —— 视觉上像「行内代码 + 一个链接」：保留等宽底，给出可点的悬浮/焦点反馈。 */
+/* 对话里的可点路径（唯一入口是反引号，见 lib/markdown.tsx 的 PathChip）
+   形态对齐 Claude Code / Codex / Zed 的 Agent 面板：**像链接，不像按钮**——
+   无图标、无边框、无底色、无下划线，与 `.md a`（网页链接）完全一致：
+   静态只有颜色，hover 才出下划线。
+   不做静态下划线：路径在一条回复里出现频次高，常驻下划线久看刺眼；
+   终端（Claude Code / Codex）里的原生超链接同样平时不带下划线。
+   display 用 inline（不用 inline-block）：路径要与周围文字同基线、可跨行折行；
+   不要加 max-width —— 它在非替换的行内元素上不生效。 */
 .md-path {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 100%;
-  margin: 0 1px;
-  padding: 1px 6px 1px 5px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
-  background: var(--code-bg);
-  color: var(--text);
-  font-family: var(--mono);
-  font-size: 0.88em;
-  line-height: 1.5;
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: none;
+  color: var(--accent);
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
   text-align: left;
+  text-decoration: none;
   cursor: pointer;
   vertical-align: baseline;
-  transition: border-color 0.12s, background 0.12s;
+  /* 不截断：长路径完整显示，到边换行（与终端里的做法一致）。 */
+  overflow-wrap: anywhere;
+  transition: color 0.12s, background 0.12s;
 }
 .md-path:hover {
-  border-color: var(--accent);
-  color: var(--accent);
+  text-decoration: underline;
 }
 .md-path:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 .md-path:active {
-  background: var(--overlay-3);
-}
-.md-path-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.md-path svg {
-  flex: none;
-  opacity: 0.75;
-}
-.md-path:hover svg {
-  opacity: 1;
-}
-/* 行内代码变来的路径：不加额外底色，跟周围的反引号文字同一个像素高度，
-   只是把光标/边框换成「能点」。 */
-.md-path-inline {
-  padding: 0 5px;
-  background: var(--code-bg);
-  border-color: transparent;
-}
-.md-path-inline:hover {
-  border-color: var(--accent);
+  background: var(--overlay-2);
 }
 
 /* thinking + tools (frameless — they sit directly on the assistant bubble) */
@@ -2085,6 +2068,117 @@ body.sidebar-resizing * {
   color: var(--text-faint);
   font-family: var(--mono);
   font-size: 11px;
+}
+/* 工具卡：长时间没有新输出时才出现的一行（见 lib/tool-progress.ts）。
+   不用报错误导色——我们并不知道它失败了，只知道它没动静。 */
+.tool-stall {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 8px 6px 25px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  /* 本仓没有 --warn 语义色（DESIGN-TOKENS 的禁止清单里也没），所以「安静」用中性强调边，
+     只有升级为「疑似挂住」才用 --danger——那才是需要看第二遍的程度。 */
+  border-left: 2px solid var(--border-strong);
+  border-radius: var(--radius-xs);
+  background: var(--overlay-1);
+}
+.tool-stall-suspect {
+  border-left-color: var(--danger);
+  background: var(--overlay-2);
+}
+.tool-stall-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-dim);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.tool-stall-suspect .tool-stall-text {
+  color: var(--text);
+}
+.tool-stall-stop {
+  flex: 0 0 auto;
+  padding: 2px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+}
+.tool-stall-stop:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.tool-stall-stop:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+/* 子 agent 进度行：挂在 mpi_subagent 工具卡下方。
+   只用变量（不写裸 hex/rgba），字号取 11px 档，圆角取 4px 档。
+   刻意做得比 tool-stall 轻：它描述的是「正常在跑」，不是异常。 */
+.subagent-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 8px 6px 25px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--accent);
+  border-radius: var(--radius-xs);
+  background: var(--overlay-1);
+  color: var(--text-dim);
+  font-size: 11px;
+  line-height: 1.5;
+  min-width: 0;
+}
+.subagent-row.state-failed {
+  border-left-color: var(--danger);
+}
+.subagent-row.state-aborted {
+  border-left-color: var(--border-strong);
+}
+.subagent-row.state-completed {
+  border-left-color: var(--border-strong);
+}
+.subagent-agent {
+  flex: 0 0 auto;
+  color: var(--text);
+  font-weight: 500;
+}
+.subagent-status {
+  flex: 0 0 auto;
+}
+/* 运行中的「正在做什么」：可收缩、带省略号，避免长行把元信息挤出去。 */
+.subagent-line {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+}
+.subagent-meta {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+/* 已完成/失败后不再转动的那颗点：比 spinner 安静，但保留状态可辨。 */
+.subagent-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--border-strong);
+}
+.subagent-row.state-completed .subagent-dot {
+  background: var(--accent);
+}
+.subagent-row.state-failed .subagent-dot {
+  background: var(--danger);
 }
 .tool-details {
   margin: 0 8px 8px 25px;
@@ -5815,6 +5909,35 @@ textarea.modal-input {
 }
 .ltm-card .upd-bar {
   margin-bottom: 0;
+}
+/* 后台任务卡：会话来源 + 命令一行 + 超过预计提示 */
+.ltm-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: -2px 0 7px;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.ltm-session {
+  flex: none;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+}
+.ltm-cmd {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+}
+.ltm-over {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--warn);
 }
 .ltm-stats {
   display: flex;
@@ -10281,12 +10404,10 @@ mark.hl {
   background: #26352a;
   border-color: #55725d;
 }
-/* 对话里的可点路径：暗色下容器色已由变量覆盖，只补 hover/active 底色。 */
-:root[data-theme="dark"] .md-path:hover {
-  background: var(--control);
-}
+/* 对话里的可点路径：主规则全用变量（随主题自动切），暗色下唯一要显式声明的是
+   active 底色——DESIGN-TOKENS 要求新增样式成对给出 :root[data-theme="dark"]。 */
 :root[data-theme="dark"] .md-path:active {
-  background: var(--overlay-4);
+  background: var(--overlay-2);
 }
 /* 媒体播放器：暗色下播放器底色用 overlay-8（近黑），不必单独调 */
 :root[data-theme="dark"] .pv-media-retry:hover {

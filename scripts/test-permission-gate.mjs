@@ -244,6 +244,11 @@ assert.equal(strict.calls(), 3, "sensitive writes must prompt even with an appro
 const readonly = makeHarness((_title, options) => options[0], "readonly");
 const blockedBuild = await readonly.call("bash", { command: "npm run build" });
 assert.equal(blockedBuild?.block, true, "readonly must block mutating bash outright");
+// 后台 shell 任务不能绕过权限门：同样命令经 mpi_background 也必须被 readonly 拦下。
+const blockedBg = await readonly.call("mpi_background", { command: "npm run build" });
+assert.equal(blockedBg?.block, true, "readonly must block mutating mpi_background outright");
+const allowedBgRead = await readonly.call("mpi_background", { command: "git status --short" });
+assert.equal(allowedBgRead, undefined, "read-only mpi_background passes like bash");
 const blockedLocalWrite = await readonly.call("write", { path: "src/generated.ts", content: "export {}" });
 assert.equal(blockedLocalWrite?.block, true, "readonly must block ordinary project-local writes too");
 const blockedEdit = await readonly.call("edit", { path: ".env", oldText: "x", newText: "y" });

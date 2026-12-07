@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "ele
 import type {
   AppStoreEntry,
   AppVoiceTestResult,
+  BackgroundTaskInfo,
+  SubagentInfo,
   ComposerDraft,
   CredentialInput,
   CredentialKind,
@@ -115,7 +117,8 @@ const api = {
       ipcRenderer.invoke("app:setFeedback", args),
     deleteFeedback: (entryId: string) => ipcRenderer.invoke("app:deleteFeedback", entryId),
     fileExists: (absPath: string) => ipcRenderer.invoke("app:fileExists", absPath),
-    /** 批量探测对话里的路径（返回 `{ path: "file" | "dir" }`，查不到的键不出现）。 */
+    /** 批量探测对话里的路径（返回 `{ path: "file" | "dir" }`，查不到的键不出现）。
+     *  渲染层当前未使用（正文裸路径已不再扫成链接），保留作预留入口。 */
     statPaths: (paths: string[]) => ipcRenderer.invoke("app:statPaths", paths) as Promise<Record<string, "file" | "dir">>,
     readImageForMd: (absPath: string) => ipcRenderer.invoke("app:readImageForMd", absPath),
     getPathForFile: (file: File) => {
@@ -282,6 +285,19 @@ const api = {
     getSnapshot: (): Promise<TransferInfo[]> => ipcRenderer.invoke("transfers:snapshot"),
     on: (cb: (list: TransferInfo[]) => void) => on("pi:transfers", cb),
     cancel: (id: string): Promise<boolean> => ipcRenderer.invoke("transfers:cancel", id),
+  },
+  backgroundTasks: {
+    /** 全局后台 shell 任务快照（跨会话，迟到订阅者补齐）。 */
+    getSnapshot: (): Promise<BackgroundTaskInfo[]> => ipcRenderer.invoke("background:snapshot"),
+    on: (cb: (list: BackgroundTaskInfo[]) => void) => on("pi:background-tasks", cb),
+    stop: (id: string): Promise<boolean> => ipcRenderer.invoke("background:stop", id),
+  },
+  subagents: {
+    /**
+     * 子 agent 归父会话的一轮，不落盘、不跨会话存活，所以没有「快照」接口：
+     * 迟到订阅者不会错过已结束的（它们已经反映在消息里）。
+     */
+    on: (cb: (p: { threadId: string; info: SubagentInfo }) => void) => on("pi:subagent", cb),
   },
   drafts: {
     getAll: (): Promise<Record<string, ComposerDraft>> => ipcRenderer.invoke("drafts:getAll"),

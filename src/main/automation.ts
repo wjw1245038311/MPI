@@ -13,6 +13,7 @@ import { createGateModeFile, ensureGateExtension, removeGateModeFile } from "./p
 import { ensureTodoExtension } from "./todo-extension";
 import { ensureSmartCompactExtension } from "./compaction-extension";
 import { ensureShellEnvExtension } from "./shellenv-extension";
+import { ensureBackgroundExtension } from "./background-extension";
 import { prepareShellForSpawn } from "./shell-bootstrap";
 import { appendDiagLog } from "./diag-log";
 import { deleteRunsForTask, startRun, updateRun } from "./automation-runs-store";
@@ -711,6 +712,8 @@ async function runOnce(
         ensureGateExtension(getConfigDir()),
         ensureTodoExtension(getConfigDir()),
         ensureShellEnvExtension(getConfigDir()),
+        // 后台 shell 任务 bridge（与交互会话一致，长任务可丢后台）
+        ensureBackgroundExtension(getConfigDir()),
         // Smart-compaction bridge (same as interactive threads): takes over HOW
         // pi summarizes context on compaction; falls back to pi's built-in.
         ensureSmartCompactExtension(getConfigDir()),

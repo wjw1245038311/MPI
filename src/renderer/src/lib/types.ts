@@ -434,6 +434,62 @@ export interface TransferInfo {
   cancellable: boolean;
 }
 
+/** 后台 shell 任务（主进程全局注册表广播，长任务面板显示）。 */
+export interface BackgroundTaskInfo {
+  id: string;
+  threadId: string;
+  cwd: string;
+  label: string;
+  sessionLabel: string;
+  command: string;
+  description?: string;
+  startedAt: number;
+  endedAt?: number;
+  /** 预期时长（秒），仅用于面板的「预计」进度条；到点不终止任务。 */
+  expectedSeconds?: number;
+  /** 硬超时（秒）：到点终止进程。不设则不限时。 */
+  timeoutSeconds?: number;
+  status: "running" | "completed" | "failed" | "stopped";
+  outputFile: string;
+  /** 最近若干行输出，供面板直接显示。 */
+  recentLines: string[];
+  /** 累计输出字节数。 */
+  bytes: number;
+  exitCode?: number;
+  error?: string;
+}
+
+/**
+ * 子 agent（`mpi_subagent` 派出的独立 pi 进程）。
+ *
+ * 与 `BackgroundTaskInfo` 的区别：子 agent 绑父会话的**一轮**，跑完即退，
+ * 所以没有快照接口、不跟会话存活；结果会作为工具调用的返回值回到对话。
+ * 主进程侧同一形状的定义在 `src/main/subagent-runner.ts`，改字段时两边一起改。
+ */
+export interface SubagentInfo {
+  id: string;
+  threadId: string;
+  /** 父会话里的工具调用 id，用于把进度对回卡片。 */
+  toolCallId: string;
+  /** agent 名（如 scout / reviewer）或 default。 */
+  agent: string;
+  /** 分派的任务描述。 */
+  task: string;
+  status: "running" | "completed" | "failed" | "aborted";
+  startedAt: number;
+  endedAt?: number;
+  /** 已运行的轮数。 */
+  turns: number;
+  /** 累计 token（输入 + 输出）。 */
+  tokens: number;
+  /** 最近一行输出（卡片上显示「正在做什么」）。 */
+  lastLine: string;
+  /** 最终结论（completed 时）。 */
+  result?: string;
+  error?: string;
+  exitCode?: number | null;
+}
+
 export interface ToolRun {
   id: string;
   name: string;
@@ -449,6 +505,12 @@ export interface ToolRun {
   argsStr?: string;
   startedAt?: number;
   endedAt?: number;
+  /**
+   * 最近一次「确实有新输出」的时刻（只在 partialText 真的变长时写）。
+   * 它和 startedAt 的差就是「卡了多久」——见 lib/tool-progress.ts：
+   * 判「挂住」靠的是没新输出，不是跑得久（长任务本身不是问题，没反馈才是）。
+   */
+  lastOutputAt?: number;
 }
 
 /** A follow-up the user queued (Enter) while the agent is streaming. Held in
@@ -692,6 +754,10 @@ export interface AppConfig {
   diffViewMode?: "unified" | "blocks";
   /** Permission level applied to brand-new conversations; existing threads keep their own level. */
   defaultPermission?: PermissionLevel;
+  /** 是否给模型提供 mpi_subagent 工具（默认 false = 不注册，零上下文成本）。 */
+  subagentEnabled?: boolean;
+  /** 同时运行的子 agent 上限（1–10，默认 3）。 */
+  subagentMaxConcurrent?: number;
   /** User-managed task-mode presets (composer pill left of the permission one).
    * Absent = built-in short task modes only. */
   taskModes?: TaskModeDef[];

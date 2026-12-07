@@ -1136,10 +1136,12 @@ export default function permissionGate(pi: any) {
       ? "请立即停止尝试同类操作，并在回复中第一时间告知用户当前模式无法完成该请求。"
       : "Stop attempting similar operations and tell the user in your reply that the current mode cannot fulfil this request.";
 
-    // 两个 shell 工具走同一条判定：pi 的 bash / powershell 参数表同形（都是 `command`），
-    // 而真实危验只跟「命令本身做什么」有关，跟它跑在哪个方言里无关。
+    // shell 工具走同一条判定：pi 的 bash / powershell 与 mpi_background 参数表同形（都是 `command`），
+    // 而真实危验只跟「命令本身做什么」有关，跟它跑在哪个方言 / 前台后台无关。
     // 这里以前只判 bash，powershell 会落到下面的「扩展工具」分支 → 每条都弹卡。
-    if (event.toolName === "bash" || event.toolName === "powershell") {
+    // 后台 shell 任务与 bash/powershell 走同一判定：命令本身做什么与跑在哪个方言无关，
+    // mpi_background 的入参同样是 command，不能因为换成后台工具就绕过权限门。
+    if (event.toolName === "bash" || event.toolName === "powershell" || event.toolName === "mpi_background") {
       const command = String(event.input?.command || "");
       const decision = classifyShellCommand(command, String(ctx.cwd || process.cwd()));
       // Read-only operations always pass. Low-risk project-local mutations

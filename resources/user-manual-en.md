@@ -474,6 +474,39 @@ A panel on the phone is the same panel and works the same way (type a number, cl
 
 To carry a result back into the conversation, use the same **insert-into-composer** button; it only fills in the text, it never sends for you.
 
+### 6.11 Long-running tasks (background commands)
+
+Commands that take minutes — downloads, builds, test runs — can be moved to the background: the agent calls `mpi_background` to start one, and **the conversation frees up immediately** so you can keep asking other things.
+
+Running tasks appear in the **long-task panel** above the composer. Each card shows the task description, the start of the command, which conversation started it, elapsed time and live output; a real percentage when the command reports one, otherwise an “estimated” bar based on the expected duration. Every card has its own **stop** button — stopping one task leaves the others and the conversation untouched.
+
+Things worth knowing:
+
+- **Tasks outlive their conversation**: switch to another conversation, or even close the one that started it, and the task keeps running.
+- **No interruptions while running**: nothing is inserted into the conversation during the run — no heartbeats, no “this looks slow” notices. Watch the panel for progress.
+- **Results don't enter the conversation either**: completion, failure and stopping show up in the panel and system notifications only. If you want the agent to act on a result, just ask.
+- **No default time limit**: long tasks are never killed for running long. A task is stopped at its deadline only when the agent itself declared `timeoutSeconds`, and a system notification tells you.
+
+### 6.12 Subagents (delegate work to an isolated context)
+
+Research tasks tend to flood the conversation: the agent reads a pile of files and runs a pile of commands, but you only wanted the last two paragraphs. A **subagent** is built for exactly that — it works in a **separate pi process** and returns only its final conclusion.
+
+**Off by default.** Turn it on in **Settings → Permissions → “Subagents (work in an isolated context)”**. It takes effect in **newly opened conversations** (the tool list is fixed when a conversation starts).
+
+In the same place you can set the **concurrent limit** (1–10, default 3). Each child process uses roughly 100–300 MB, so keep it modest.
+
+What it looks like: delegated work appears as a tool card, and the row beneath it shows live progress (agent name, latest output line, turns, tokens, elapsed time).
+
+Three limits worth knowing up front:
+
+| Limit | Detail |
+| --- | --- |
+| **~25 seconds to start** | The child process has to cold-start, regardless of task size. Anything you could finish in 30 seconds is slower when delegated. |
+| **It cannot ask you to approve** | A subagent inherits the current conversation's permission level, but it has no interactive UI — under sandbox/strict, operations that need your approval are simply refused. **Do code edits in the main conversation.** |
+| **No nesting** | A subagent cannot spawn further subagents (which would otherwise recurse until memory runs out). |
+
+Why it is off by default: the tool description is a fixed cost on **every single turn** of context, and leaving “when to delegate” to the model's own judgement is unreliable. While off, it costs nothing at all.
+
 ---
 
 ## 7. Voice System

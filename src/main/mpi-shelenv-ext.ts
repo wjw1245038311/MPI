@@ -114,6 +114,10 @@ function bashPolicy(info: ShellInfo): string {
     "- 需要 Windows 原生对象时直接改用 `powershell` 工具，不需要先征求同意：服务（Get-Service）、计划任务（Get-ScheduledTask）、注册表（Get-ItemProperty HKLM:…）、CIM/WMI（Get-CimInstance Win32_*）、Hyper-V 与 WSL 开关都属于这一类。在那里用 Windows 路径写法与 PowerShell 原生 cmdlet，不要用 /x/ 挂载点。",
     posixPathBullet(info),
     "- 文件/进程操作在 bash 里用 POSIX 工具：ls / find / rg（grep）/ cat / head / tail / sed / stat / cp / mv / rm / mkdir / touch / which —— 不要为了「这是 Windows」就写成 PowerShell 语法（Get-ChildItem、Select-String、$env:、Remove-Item 等）。",
+    // 工具的 timeout 默认是「没有超时」（实测：pi 的 bash 参数描述就写着 no default timeout），
+    // 所以一条挂住的命令会一直转圈，界面上只能靠工具卡的停留提示告诉用户「可能挂住了」。
+    // 能预先限定时间的命令带上 timeout，是把不确定性放进模型手里而不是放进用户等待里。
+    "- 对你能估计出量级的命令（安装、构建、下载、测试）给 bash / powershell 工具带 `timeout`（秒），比默认的不设上限好；长命令尽量让它持续输出进度（比如带 -Progress 的参数、或 `… | tee 日志`），否则界面看起来像卡死。真正不可预期的（常驻服务、watch、等待外部任务）不要挂在前台：先告诉用户你在等什么、预计多久，再让它继续。",
   ].join("\n");
 }
 

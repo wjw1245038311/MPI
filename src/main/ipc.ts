@@ -77,6 +77,17 @@ import {
   setTodosDir,
 } from "./data-migration";
 import { cancelTransfer as cancelActiveTransfer, getTransfers, setTransferBroadcaster } from "./transfer-monitor";
+import {
+  beginBackground,
+  configureBackgroundTasks,
+  getBackgroundTasks,
+  setBackgroundBroadcaster,
+  spawnWithShell,
+  stopAllBackground,
+  stopBackground,
+  type BackgroundTimeout,
+  type BackgroundTaskInfo,
+} from "./background-monitor";
 import { mimeForName } from "./todo-attachment-protocol";
 import type { ComposerDraft } from "../renderer/src/lib/types";
 import { listDir } from "./fs-service";
@@ -152,6 +163,9 @@ import {
 } from "./choice-logic.ts";
 import { ensureTaskModeExtension } from "./taskmode-extension";
 import { ensureShellEnvExtension } from "./shellenv-extension";
+import { ensureBackgroundExtension } from "./background-extension";
+import { ensureSubagentExtension } from "./subagent-extension";
+import { runSubagent, stopAllSubagents, stopSubagentsForThread } from "./subagent-runner";
 import { ensureEditRecoveryExtension } from "./edit-recovery-extension";
 import { ensureContextFactExtension } from "./context-fact-extension";
 import { ensureInjectionWatchExtension } from "./injection-watch-extension";
@@ -818,6 +832,12 @@ function createHandle(
       // Shell-environment bridge: tells the model which shell its commands run
       // in (paired with the --exclude-tools powershell passed to this spawn).
       ensureShellEnvExtension(getConfigDir()),
+      // 后台 shell 任务 bridge: 长任务（下载 / 构建 / watch）丢后台，面板可看进度与单独停止。
+      // 扩展只发起请求，进程由主进程托管，跨会话存活。
+      ensureBackgroundExtension(getConfigDir()),
+      // 子 agent bridge: 把任务分派给独立 pi 进程（隔离上下文，只回传结论）。
+      // 子进程会继承本会话的权限档；嵌套由 MPI_SUBAGENT_DEPTH 禁止。
+      ensureSubagentExtension(getConfigDir()),
       // edit 失败恢复指引 bridge: edit 因「找不到 oldText」失败时，在错误信息里附上
       // 文件中最接近的一段（带行号与逐行对照）。内置 edit 的匹配行为不动——
       // pi 上游 issue #8654 至今未修（机器人自动关闭），而模型凭记忆写 oldText 是实测首要成因。
@@ -894,6 +914,8 @@ function createHandle(
     // 注入监测的抓包落盘目录（扩展侧唯一可信来源；不再回退到 cwd）。
     userDataDir: getConfigDir(),
     channelInboxDir: isChannelSession ? ensureChannelCommandInbox() : undefined,
+    // 子 agent 工具开关：关闭时扩展不注册工具，零上下文成本（见 config.ts 的注释）。
+    subagentEnabled: getConfig().subagentEnabled === true,
     // Keep pi's runtime in sync with the Plugins inventory, including the
     // singular `.pi/agent/skill` compatibility path and other local roots.
     skills: getAdditionalSkillPaths(cwd),
@@ -948,6 +970,64 @@ function createHandle(
 
       // P1-12: passive latency/health signals — no-op for non-auto threads.
       autopilot.onAgentEvent(id, event);
+
+      // 后台任务启动请求：扩展（pi 子进程）用 appendEntry 发出，主进程据此 spawn。
+      // 不转发给渲染层——它是会话条目，不是给用户看的事件。
+      if (event?.type === "entry_appended" && event.entry?.customType === "mpi_bg_start") {
+        const req = event.entry.data || {};
+        if (typeof req.command === "string" && req.command.trim()) {
+          beginBackground({
+            ...(typeof req.id === "string" && req.id ? { id: req.id } : {}),
+            threadId: id,
+            cwd: handle.bridge.cwd,
+            sessionLabel: name || "会话",
+            command: req.command,
+            ...(typeof req.description === "string" ? { description: req.description } : {}),
+            ...(Number.isFinite(req.expectedSeconds) ? { expectedSeconds: req.expectedSeconds as number } : {}),
+            ...(Number.isFinite(req.timeoutSeconds) ? { timeoutSeconds: req.timeoutSeconds as number } : {}),
+          });
+        }
+        return;
+      }
+
+      // 子 agent 派发请求：同样走 appendEntry，主进程 spawn 独立 pi 进程。
+      // 权限门继承靠传 --extension + 继承 MPI_GATE_MODE_FILE（已实测）。
+      if (event?.type === "entry_appended" && event.entry?.customType === "mpi_task_dispatch") {
+        const req = event.entry.data || {};
+        if (typeof req.task === "string" && req.task.trim()) {
+          const subId = typeof req.id === "string" && req.id ? req.id : `sa-${randomUUID().slice(0, 8)}`;
+          void runSubagent({
+            threadId: id,
+            toolCallId: typeof req.toolCallId === "string" ? req.toolCallId : "",
+            agent: typeof req.agent === "string" ? req.agent : undefined,
+            task: req.task,
+            cwd: handle.bridge.cwd,
+            gateExtension: ensureGateExtension(getConfigDir()),
+            gateModeFile: handle.gateModeFile,
+            ...(typeof req.model === "string" ? { model: req.model } : {}),
+            ...(Array.isArray(req.tools) && req.tools.length ? { tools: req.tools.map(String) } : {}),
+            maxConcurrent: getConfig().subagentMaxConcurrent,
+            onUpdate: (info) => send("pi:subagent", { threadId: id, info }),
+          })
+            .then((info) => {
+              // 结果回到发起会话：让它接力（子 agent 的结论对模型才有意义）。
+              send("pi:subagent", { threadId: id, info });
+              const h = bridges.get(id);
+              if (!h) return;
+              const body =
+                info.status === "completed"
+                  ? `[子 agent ${subId} 已完成，用了 ${info.turns} 轮 / ${info.tokens} tokens]\n\n${info.result || "（无输出）"}`
+                  : info.status === "aborted"
+                    ? `[子 agent ${subId} 被中止]`
+                    : `[子 agent ${subId} 失败：${info.error || "未知原因"}]`;
+              void h.bridge.deliverMessage(body).catch((e) =>
+                console.error("[subagent] 结果回传失败:", e),
+              );
+            })
+            .catch((e) => console.error("[subagent] 运行异常:", e));
+        }
+        return;
+      }
 
       // Trusted-tools picker data source: observe every tool execution (the
       // Settings list is built from names actually used in this profile).
@@ -1547,12 +1627,91 @@ function resolvePermission(sessionFile: string | undefined, requested: Permissio
   return valid(getConfig().defaultPermission) ? getConfig().defaultPermission : "sandbox";
 }
 
+/** 任务状态通知的聚合器：按会话缓冲 300ms，把同一个会话的多条变化合成一条
+ * 投递——否则同时停/完多个任务，每个都会让模型多跑一轮。
+ * 类型：stopped（用户停止）/ completed（成功结束）/ failed（非零退出）。
+ *
+ * 通知必须带「这是哪个任务」（description 或命令首行）：模型收到时若只知道
+ * 一个 id，就无法判断刚才跑完的是它自己安排的哪一步，后续无法接力。 */
+const pendingTaskNotices = new Map<string, { parts: string[]; timer: NodeJS.Timeout }>();
+
+function taskLabel(task: { description?: string; command: string }): string {
+  const desc = (task.description || "").trim();
+  if (desc) return desc.length > 60 ? `${desc.slice(0, 59)}…` : desc;
+  const first = task.command.split(/\r?\n/)[0].trim();
+  return first.length > 60 ? `${first.slice(0, 59)}…` : first;
+}
+
+function queueTaskNotice(
+  task: { id: string; threadId: string; startedAt: number; endedAt?: number; description?: string; command: string },
+  kind: "stopped" | "completed" | "failed",
+  exitCode?: number,
+  error?: string,
+): void {
+  // 不再查 bridges：反正不往会话里投了。会话已关闭也照样记日志——
+  // 以前这里 `if (!h) return;` 会把已关会话的结果静默丢掉，反而不便复盘。
+  const end = task.endedAt ?? Date.now();
+  const secs = Math.round((end - task.startedAt) / 1000);
+  const who = `${task.id}「${taskLabel(task)}」`;
+  const part =
+    kind === "stopped"
+      ? `[后台任务 ${who} 已被用户手动停止，已运行 ${secs}s]`
+      : kind === "completed"
+        ? `[后台任务 ${who} 已完成，耗时 ${secs}s，退出码 ${exitCode ?? 0}]`
+        : `[后台任务 ${who} 失败，耗时 ${secs}s，退出码 ${exitCode ?? "null"}${
+            error ? `，原因：${error.slice(0, 120)}` : ""
+          }]`;
+  const existing = pendingTaskNotices.get(task.threadId);
+  if (existing) {
+    existing.parts.push(part);
+    return;
+  }
+  const entry = {
+    parts: [part],
+    timer: setTimeout(() => {
+      pendingTaskNotices.delete(task.threadId);
+      // 不投递给模型：后台任务的完成/失败/停止全部只走面板 + 系统通知。
+      // 理由（本会话实测）：RPC 只有 prompt / follow_up / steer 三种投递通道，
+      // 全部会把消息搞进对话（steer 在会话忙时会被 hasQueuedMessages() drain 进下一轮）；
+      // pi 真正静默的 sendCustomMessage({triggerTurn:false}) 不在 RPC 协议里。
+      // 与其用半静默的方式插队，不如完全不进对话——过程与结果都在面板里。
+      console.info(`[background] ${entry.parts.join("；")} 详情见长任务面板与日志。`);
+    }, 300),
+  };
+  pendingTaskNotices.set(task.threadId, entry);
+}
+
+/**
+ * 超时告知：通知用户，**不进对话**。
+ *
+ * 这里只发系统通知（窗口不在前台时才弹）。曾经还给模型主动起一轮，把
+ * stop notice 送进上下文让模型决定是否重开；现在统一改成「后台任务全程不进对话」，
+ * 理由见 queueTaskNotice：RPC 没有真正静默的投递通道。
+ */
+function queueTaskTimeout(info: BackgroundTaskInfo, details: BackgroundTimeout): void {
+  try {
+    systemNotifications?.notifyBackgroundTimeout({
+      // 跟随「设置 → 语言」，不要把界面语言写死：英文界面弹中文横幅很突兀。
+      language: getConfig().language === "zh" ? "zh" : "en",
+      label: taskLabel(info),
+      limitSec: details.limitSec,
+    });
+  } catch (e) {
+    console.error("[background] 超时系统通知失败:", e);
+  }
+  console.info(
+    `[background] ${info.id}「${taskLabel(info)}」到达声明的时限 ${details.limitSec}s 已被终止（实际运行 ${details.elapsedSec}s）`,
+  );
+}
+
 /** Stop every local bridge. Bridges with an in-flight turn/compaction are
  * aborted and given a bounded moment to settle first so their session files
  * don't end on a dangling tool call (upstream #9124). Idle bridges stop
  * immediately, so this resolves fast on the common path. */
 export function stopAllBridges(): Promise<void> {
   warmEnabled = false; // no respawns while shutting down
+  stopAllBackground(); // 退出时杀掉全部后台任务，避免孤儿进程
+  stopAllSubagents(); // 子 agent 同理：它们绑父会话，退出后无人接管
   const stops: Promise<void>[] = [];
   for (const h of bridges.values()) {
     try {
@@ -2156,6 +2315,34 @@ export function registerIpc(getWin: () => BrowserWindow | null): void {
   setTransferBroadcaster((list) => send("pi:transfers", list));
   ipcMain.handle("transfers:snapshot", () => getTransfers());
   ipcMain.handle("transfers:cancel", (_e, id: string) => cancelActiveTransfer(typeof id === "string" ? id : ""));
+
+  // 后台 shell 任务：全局注册表归主进程，跨会话存活；shell 与交互会话一致。
+  configureBackgroundTasks({
+    outputDir: join(getConfigDir(), "background-tasks"),
+    spawn: (command, cwd) => {
+      const shell = prepareShellForSpawn(join(getAgentDir(), "settings.json"), cwd).shell;
+      return spawnWithShell(shell, command, cwd);
+    },
+    // 自然结束（成功/失败）也告知模型：否则任务跑完对话是「死」的，
+    // 用户不主动问就无从知道结果，模型也无法基于结果接力。
+    onFinish: (info) => {
+      queueTaskNotice(info, info.status === "completed" ? "completed" : "failed", info.exitCode, info.error);
+    },
+    // 跑中只有一种事件：模型自己声明的时限到了，任务已被终止。
+    // 与 Claude Code 对齐（`tools-reference`「background time limit」）：
+    // 进去告知后模型可自行用更长 timeout 重开；跑中不播报任何进度。
+    onTimeout: (info, details) => queueTaskTimeout(info, details),
+  });
+  setBackgroundBroadcaster((list) => send("pi:background-tasks", list));
+  ipcMain.handle("background:snapshot", () => getBackgroundTasks());
+  ipcMain.handle("background:stop", (_e, id: string) => {
+    const stopped = stopBackground(typeof id === "string" ? id : "");
+    if (stopped) {
+      const task = getBackgroundTasks().find((t) => t.id === id);
+      if (task) queueTaskNotice(task, "stopped");
+    }
+    return stopped;
+  });
 
   // Field diagnostics (renderer → file): low-frequency JSON lines for hunting
   // intermittent UI issues (see src/renderer/src/lib/diag-watch.ts).
@@ -7132,13 +7319,11 @@ function remoteSafeEventValue(value: unknown, depth = 0, maskPaths = true): unkn
     }
   });
   /**
-   * 批量探测对话里出现的路径（「裸路径变链接」的守卫）。
+   * 批量探测对话里出现的路径。
    *
-   * 为什么要批量：一段回复里可能有十几个候选，逐个 IPC 会让流式渲染抖动；这里一次
-   * 最多收 200 条、每条只做 statSync（不读内容），返回 `{ path: "file" | "dir" }`，
-   * 查不到的键直接不出现——渲染层据此决定「变链接还是保持原文」。
-   * 路径由渲染层归一化（lib/chat-path.ts），这里只负责真实性判断，不做安全拦截：
-   * 判存在不等于可以打开，打开动作各自还有自己的入口校验。
+   * 注意：自「正文裸路径不再扫成链接」后，渲染层已不再调用本接口（曾经的
+   * 调用方已连模块一起删除）。留着是因为路径链接将来若要恢复存在性校验
+   * （比如 `file://` 链接落地），这是现成的合批入口；当前属于无调用方的预留能力。
    */
   ipcMain.handle("app:statPaths", (_e, paths: unknown) => {
     const out: Record<string, "file" | "dir"> = {};
@@ -8160,6 +8345,8 @@ const delayMs = (ms: number): Promise<void> => new Promise((resolve) => setTimeo
   });
 
   ipcMain.handle("thread:abort", async (_e, threadId: string) => {
+    // 先杀子 agent：它们与本轮绑定，父回合被中止就该跟着死，否则成为孤儿。
+    stopSubagentsForThread(threadId);
     const h = bridges.get(threadId);
     if (h) await h.bridge.abort();
     return true;

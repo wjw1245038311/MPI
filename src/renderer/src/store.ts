@@ -861,7 +861,14 @@ function detectBricked(errMsg?: unknown): { kind: "whitespace" | "stale-compacti
   return null;
 }
 
-function reduceThread(t: ThreadState, event: any): ThreadState {
+/**
+ * 单条 pi 事件如何改写线程状态（纯函数）。
+ *
+ * 对外导出只为可测：`lastOutputAt` 这类「只在真有新输出时推进」的判定必须在
+ * 这里测（scripts/test-tool-progress.mjs），靠端到端手测本本就抓不到
+ * “重发同一份 partialResult 也算动了”这种错。
+ */
+export function reduceThread(t: ThreadState, event: any): ThreadState {
   if (!event || typeof event !== "object") return t;
   switch (event.type) {
     case "thread_reclaimed": {
@@ -1123,14 +1130,25 @@ function reduceThread(t: ThreadState, event: any): ThreadState {
       const name = usableToolName(event.toolName) || usableToolName(prev.name) || "tool";
       const args = hasToolArguments(event.args) ? event.args : prev.args;
       const contentIndex = prev.contentIndex ?? match?.run?.contentIndex;
+      const partialText = textOfContent(event.partialResult?.content);
+      // 只在**真的有新输出**时刷新 lastOutputAt：pi 会周期性重发同一份 partialResult，
+      // 无条件写会把「一条也没吐」冒充成「刚刚还在动」，卡住的判断就永远不成立。
+      const hasNewOutput = partialText.length > (prev.partialText?.length ?? 0);
+      const nextRun: ToolRun = {
+        ...prev,
+        id,
+        name,
+        args,
+        contentIndex,
+        partialText,
+        startedAt: prev.startedAt || Date.now(),
+        ...(hasNewOutput ? { lastOutputAt: Date.now() } : {}),
+      };
       return {
         ...t,
         messages: updateLatestMessageToolBlock(t.messages, match?.key, id, name, args, contentIndex),
         streaming: t.streaming ? { ...t.streaming, blocks: updateToolBlockName(t.streaming.blocks, id, name, args, contentIndex) } : t.streaming,
-        toolRuns: {
-          ...toolRuns,
-          [id]: { ...prev, id, name, args, contentIndex, partialText: textOfContent(event.partialResult?.content), startedAt: prev.startedAt || Date.now() },
-        },
+        toolRuns: { ...toolRuns, [id]: nextRun },
       };
     }
     case "tool_execution_end": {

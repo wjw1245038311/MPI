@@ -168,6 +168,16 @@ export interface AppConfig {
   defaultPermission: PermissionLevel;
   /** Per-thread permission level, keyed by session file path. Defaults to defaultPermission when absent. */
   threadPermissions: Record<string, PermissionLevel>;
+  /**
+   * 是否给模型提供 `mpi_subagent` 工具（默认**关闭**）。
+   *
+   * 关闭时不注册工具 = 不进 tool schema = 每轮零上下文成本。
+   * 依赖模型自己判断「何时该委派」不可靠（Claude Code 的 Task 工具光描述就常驻
+   * 约 4.5k tokens，实测 issue #18245），所以默认不开，需要时在设置里显式开启。
+   */
+  subagentEnabled?: boolean;
+  /** 同时运行的子 agent 上限（默认 3；每个子进程 100–300MB）。 */
+  subagentMaxConcurrent?: number;
   /** User-managed task-mode presets (composer pill left of the permission one).
    * Absent = built-in task modes only; the renderer re-seeds and sanitizes on
    * read, so a hand-edited config can't break the UI. */
@@ -676,6 +686,8 @@ const DEFAULTS: AppConfig = {
   diffViewMode: "unified",
   defaultPermission: "sandbox",
   threadPermissions: {},
+  subagentEnabled: false,
+  subagentMaxConcurrent: 3,
   automationTasks: [],
   remoteSignalingUrl: DEFAULT_REMOTE_SIGNALING_URL,
   remoteSignalingEnabled: false,
@@ -914,6 +926,13 @@ export function loadConfig(userDataDir: string): AppConfig {
           typeof parsed.defaultPermission === "string" && (PERMISSION_LEVELS as readonly string[]).includes(parsed.defaultPermission)
             ? (parsed.defaultPermission as PermissionLevel)
             : DEFAULTS.defaultPermission,
+        // 子 agent：开关只认布尔，上限限在 1–10（每个子进程 100–300MB，10 已是危险上限）。
+        subagentEnabled:
+          typeof parsed.subagentEnabled === "boolean" ? parsed.subagentEnabled : DEFAULTS.subagentEnabled,
+        subagentMaxConcurrent:
+          typeof parsed.subagentMaxConcurrent === "number" && parsed.subagentMaxConcurrent >= 1
+            ? Math.min(10, Math.floor(parsed.subagentMaxConcurrent))
+            : DEFAULTS.subagentMaxConcurrent,
         accentTheme:
           typeof parsed.accentTheme === "string" &&
           (ACCENT_THEMES as readonly string[]).includes(parsed.accentTheme)
